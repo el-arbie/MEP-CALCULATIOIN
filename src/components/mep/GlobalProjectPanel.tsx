@@ -1,0 +1,1161 @@
+"use client";
+
+import {
+  Box,
+  Building2,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Download,
+  FileSpreadsheet,
+  Layers,
+  MapPin,
+  Play,
+  Plus,
+  RotateCcw,
+  Ruler,
+  SlidersHorizontal,
+  Trash2,
+  Upload,
+  Users,
+  X,
+} from "lucide-react";
+import { useEffect, useRef, useState, type ChangeEvent } from "react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { createDefaultCadBimAnalysis, parseCadBimFile } from "@/lib/sni/cadBimImport";
+import { PATENTED_MEP_CONSULTANT, summarizeBuildingMasses } from "@/lib/sni/defaults";
+import { downloadRoomExcelTemplate, parseRoomExcelFile } from "@/lib/sni/excelImport";
+import { BUILDING_TYPOLOGIES, INDONESIAN_CITIES, ROOM_LIGHTING_PRESETS } from "@/lib/sni/presets";
+import type {
+  BuildingMassItem,
+  BuildingTypologyId,
+  CadBimAnalysisConfig,
+  CadBimExtractedMetrics,
+  GlobalProjectConfig,
+} from "@/lib/sni/types";
+import { formatInt, formatNum } from "@/lib/utils";
+import { FieldRow } from "./FieldRow";
+
+interface GlobalProjectPanelProps {
+  config: GlobalProjectConfig;
+  hasPendingChanges: boolean;
+  onChangeConfig: (next: GlobalProjectConfig) => void;
+  onApplyTypologyPreset: (typology: BuildingTypologyId, cityId: string) => void;
+  onRunCalculation: () => void;
+}
+
+/**
+ * Input numerik bebas ketik: mengizinkan pengguna menghapus seluruh isi, mengubah digit di tengah,
+ * atau mengetik desimal (titik/koma) tanpa nilai langsung melompat/terpotong saat mengetik.
+ */
+function FreeNumberInput({
+  id,
+  value,
+  onCommit,
+  min = 0,
+  max,
+  integer = false,
+  className,
+}: {
+  id?: string;
+  value: number;
+  onCommit: (next: number) => void;
+  min?: number;
+  max?: number;
+  integer?: boolean;
+  className?: string;
+}) {
+  const [draft, setDraft] = useState<string>(String(value));
+  const [isFocused, setIsFocused] = useState(false);
+
+  useEffect(() => {
+    if (!isFocused) {
+      setDraft(String(value));
+    }
+  }, [value, isFocused]);
+
+  const parseDraft = (raw: string): number | null => {
+    const cleaned = raw.trim().replace(",", ".");
+    if (cleaned === "" || cleaned === ".") return null;
+    const parsed = Number(cleaned);
+    if (!Number.isFinite(parsed)) return null;
+    return integer ? Math.round(parsed) : parsed;
+  };
+
+  return (
+    <Input
+      id={id}
+      type="text"
+      inputMode={integer ? "numeric" : "decimal"}
+      className={className}
+      value={draft}
+      onFocus={() => setIsFocused(true)}
+      onChange={(e) => {
+        const nextRaw = e.target.value;
+        const pattern = integer ? /^[0-9]*$/ : /^[0-9]*[.,]?[0-9]*$/;
+        if (nextRaw !== "" && !pattern.test(nextRaw)) {
+          return;
+        }
+        setDraft(nextRaw);
+        const parsed = parseDraft(nextRaw);
+        if (parsed !== null && parsed >= 0) {
+          onCommit(max !== undefined ? Math.min(max, parsed) : parsed);
+        }
+      }}
+      onBlur={() => {
+        setIsFocused(false);
+        const parsed = parseDraft(draft);
+        let finalVal = parsed === null ? min : Math.max(min, parsed);
+        if (max !== undefined) finalVal = Math.min(max, finalVal);
+        setDraft(String(finalVal));
+        if (finalVal !== value) {
+          onCommit(finalVal);
+        }
+      }}
+    />
+  );
+}
+
+export function GlobalProjectPanel({
+  config,
+  hasPendingChanges,
+  onChangeConfig,
+  onApplyTypologyPreset,
+  onRunCalculation,
+}: GlobalProjectPanelProps) {
+  const [expanded, setExpanded] = useState(true);
+  const [expandedMassPreviewId, setExpandedMassPreviewId] = useState<string | null>(null);
+  const [excelError, setExcelError] = useState<string | null>(null);
+  const [excelWarnings, setExcelWarnings] = useState<string[]>([]);
+  const massFileInputsRef = useRef<Record<string, HTMLInputElement | null>>({});
+  const [cadBimError, setCadBimError] = useState<string | null>(null);
+  const cadBimInputRef = useRef<HTMLInputElement>(null);
+
+  const preset = BUILDING_TYPOLOGIES[config.typology];
+  const city = INDONESIAN_CITIES.find((c) => c.id === config.cityId) ?? INDONESIAN_CITIES[0];
+  const stats = summarizeBuildingMasses(config.buildingMasses);
+  const popUnit = config.typology === "hospital" ? "Bed" : "Org";
+
+  const computeMassAutoPop = (floorAreaM2: number, floorCount: number) =>
+    Math.max(1, Math.round((floorAreaM2 * floorCount) / preset.occupantDensityM2PerPerson));
+
+  const syncConfigWithMasses = (
+    rawMasses: BuildingMassItem[],
+    nextAutoPop = config.autoPopulation
+  ): GlobalProjectConfig => {
+    const nextMasses = rawMasses.map((m) => ({
+      ...m,
+      populationCount: nextAutoPop
+        ? computeMassAutoPop(m.floorAreaM2, m.floorCount)
+        : m.populationCount,
+      importedRooms: m.importedRooms?.map((r) => ({ ...r, massName: m.name })),
+    }));
+    const nextStats = summarizeBuildingMasses(nextMasses);
+    const mergedRooms = nextMasses.flatMap((m) => m.importedRooms ?? []);
+    const fileNames = nextMasses
+      .map((m) => (m.importedExcelFileName ? `${m.name}: ${m.importedExcelFileName}` : null))
+      .filter((v): v is string => Boolean(v));
+
+    return {
+      ...config,
+      buildingMasses: nextMasses,
+      floorAreaM2: nextMasses.length === 1 ? nextMasses[0].floorAreaM2 : nextStats.avgFloorAreaM2,
+      floorCount: nextStats.maxFloorCount,
+      roofAreaM2: nextStats.totalRoofAreaM2,
+      autoPopulation: nextAutoPop,
+      populationCount: nextStats.totalPopulation,
+      importedRooms: mergedRooms,
+      importedExcelFileName: fileNames.length > 0 ? fileNames.join(" | ") : undefined,
+    };
+  };
+
+  const handleCityChange = (cityId: string) => {
+    const nextCity = INDONESIAN_CITIES.find((c) => c.id === cityId) ?? INDONESIAN_CITIES[0];
+    onChangeConfig({
+      ...config,
+      cityId,
+      projectLocation: nextCity.name,
+      rainfallIntensityMmHr: nextCity.defaultIntensityMmHr,
+    });
+  };
+
+  const handleMassChange = (
+    index: number,
+    patch: Partial<
+      Pick<BuildingMassItem, "name" | "floorAreaM2" | "floorCount" | "roofAreaM2" | "populationCount">
+    >
+  ) => {
+    const isManualPopEdit = patch.populationCount !== undefined;
+    const nextAutoPop = isManualPopEdit ? false : config.autoPopulation;
+    const nextMasses = config.buildingMasses.map((m, idx) =>
+      idx === index ? { ...m, ...patch } : m
+    );
+    onChangeConfig(syncConfigWithMasses(nextMasses, nextAutoPop));
+  };
+
+  const handleAddMass = () => {
+    const nextIdx = config.buildingMasses.length + 1;
+    const lastMass = config.buildingMasses[config.buildingMasses.length - 1];
+    const floorAreaM2 = lastMass
+      ? Math.max(100, Math.round(lastMass.floorAreaM2 * 0.75))
+      : preset.defaultAreaPerFloorM2;
+    const floorCount = lastMass
+      ? Math.max(1, Math.min(lastMass.floorCount, 3))
+      : preset.defaultFloorCount;
+    const newMass: BuildingMassItem = {
+      id: `mass-${Date.now()}-${nextIdx}`,
+      name: `Massa ${nextIdx} (Gedung ${String.fromCharCode(64 + Math.min(26, nextIdx))})`,
+      floorAreaM2,
+      floorCount,
+      roofAreaM2: lastMass ? Math.max(100, Math.round(lastMass.floorAreaM2 * 0.8)) : preset.defaultRoofAreaM2,
+      populationCount: computeMassAutoPop(floorAreaM2, floorCount),
+    };
+    onChangeConfig(syncConfigWithMasses([...config.buildingMasses, newMass]));
+  };
+
+  const handleRemoveMass = (index: number) => {
+    if (config.buildingMasses.length <= 1) return;
+    const nextMasses = config.buildingMasses.filter((_, idx) => idx !== index);
+    onChangeConfig(syncConfigWithMasses(nextMasses));
+  };
+
+  const handleSetMassCount = (targetCount: number) => {
+    const clamped = Math.max(1, Math.min(20, Math.round(targetCount) || 1));
+    if (clamped === config.buildingMasses.length) return;
+    if (clamped > config.buildingMasses.length) {
+      const nextMasses = [...config.buildingMasses];
+      while (nextMasses.length < clamped) {
+        const nextIdx = nextMasses.length + 1;
+        const floorAreaM2 = Math.max(100, Math.round(preset.defaultAreaPerFloorM2 * 0.75));
+        const floorCount = Math.max(1, Math.min(preset.defaultFloorCount, 3));
+        nextMasses.push({
+          id: `mass-${Date.now()}-${nextIdx}`,
+          name: `Massa ${nextIdx} (Gedung ${String.fromCharCode(64 + Math.min(26, nextIdx))})`,
+          floorAreaM2,
+          floorCount,
+          roofAreaM2: Math.max(100, Math.round(preset.defaultRoofAreaM2 * 0.75)),
+          populationCount: computeMassAutoPop(floorAreaM2, floorCount),
+        });
+      }
+      onChangeConfig(syncConfigWithMasses(nextMasses));
+    } else {
+      onChangeConfig(syncConfigWithMasses(config.buildingMasses.slice(0, clamped)));
+    }
+  };
+
+  const handleMassExcelUpload = async (
+    massIndex: number,
+    e: ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    const targetMass = config.buildingMasses[massIndex];
+    if (!file || !targetMass) return;
+    setExcelError(null);
+    setExcelWarnings([]);
+
+    try {
+      const parsed = await parseRoomExcelFile(file, config.typology, {
+        massId: targetMass.id,
+        massName: targetMass.name,
+      });
+      setExcelWarnings(parsed.warnings);
+      setExpandedMassPreviewId(targetMass.id);
+      const nextMasses = config.buildingMasses.map((m, idx) =>
+        idx === massIndex
+          ? {
+              ...m,
+              importedRooms: parsed.rooms,
+              importedExcelFileName: file.name,
+            }
+          : m
+      );
+      onChangeConfig(syncConfigWithMasses(nextMasses, config.autoPopulation));
+    } catch (err) {
+      setExcelError(
+        `[${targetMass.name}] ${err instanceof Error ? err.message : "Gagal membaca file Excel."}`
+      );
+    } finally {
+      e.target.value = "";
+    }
+  };
+
+  const handleClearMassExcel = (massIndex: number) => {
+    const targetMass = config.buildingMasses[massIndex];
+    if (!targetMass) return;
+    setExcelError(null);
+    setExcelWarnings([]);
+    if (expandedMassPreviewId === targetMass.id) {
+      setExpandedMassPreviewId(null);
+    }
+    const nextMasses = config.buildingMasses.map((m, idx) =>
+      idx === massIndex
+        ? {
+            ...m,
+            importedRooms: undefined,
+            importedExcelFileName: undefined,
+          }
+        : m
+    );
+    onChangeConfig(syncConfigWithMasses(nextMasses, config.autoPopulation));
+  };
+
+  const cadBim: CadBimAnalysisConfig =
+    config.cadBimAnalysis ??
+    createDefaultCadBimAnalysis(
+      config.typology,
+      config.floorAreaM2,
+      config.floorCount,
+      config.roofAreaM2
+    );
+
+  const handleCadBimUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setCadBimError(null);
+    try {
+      const parsed = await parseCadBimFile(
+        file,
+        config.typology,
+        cadBim.cadUnitScale,
+        stats.totalBuildingAreaM2,
+        stats.maxFloorCount,
+        stats.totalRoofAreaM2
+      );
+      onChangeConfig({
+        ...config,
+        cadBimAnalysis: parsed.analysis,
+        ...(parsed.extractedRooms.length > 0
+          ? {
+              importedRooms: parsed.extractedRooms,
+              importedExcelFileName: `${file.name} (CAD/BIM)`,
+            }
+          : {}),
+      });
+    } catch (err) {
+      setCadBimError(err instanceof Error ? err.message : "Gagal menganalisis file DWG/Revit.");
+    } finally {
+      e.target.value = "";
+    }
+  };
+
+  const handleUpdateCadBim = (patch: Partial<CadBimAnalysisConfig>) => {
+    onChangeConfig({
+      ...config,
+      cadBimAnalysis: {
+        ...cadBim,
+        ...patch,
+      },
+    });
+  };
+
+  const handleUpdateCadMetrics = (patch: Partial<CadBimExtractedMetrics>) => {
+    handleUpdateCadBim({
+      metrics: {
+        ...cadBim.metrics,
+        ...patch,
+      },
+    });
+  };
+
+  const handleClearCadBim = () => {
+    setCadBimError(null);
+    onChangeConfig({
+      ...config,
+      cadBimAnalysis: createDefaultCadBimAnalysis(
+        config.typology,
+        config.floorAreaM2,
+        config.floorCount,
+        config.roofAreaM2
+      ),
+    });
+  };
+
+  const totalImportedRoomArea = config.importedRooms.reduce(
+    (sum, r) => sum + r.areaM2 * r.quantity,
+    0
+  );
+  const totalImportedRoomQty = config.importedRooms.reduce((sum, r) => sum + r.quantity, 0);
+
+  return (
+    <Card className="border-slate-300/90 bg-white/95 shadow-sm">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-slate-900 px-4 py-2.5 text-white rounded-t-lg">
+        <div className="flex items-center gap-2.5">
+          <span className="inline-flex h-6 w-6 items-center justify-center rounded bg-sky-500/20 text-sky-300 border border-sky-400/30 text-xs font-mono font-bold">
+            0
+          </span>
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-sm font-semibold tracking-tight">
+                Konfigurasi Global Proyek & Tipologi Bangunan
+              </h2>
+              <Badge className="bg-sky-500/20 text-sky-200 border-sky-400/30 text-[10px]">
+                SNI Auto-Preset
+              </Badge>
+              {hasPendingChanges ? (
+                <Badge className="bg-amber-500/20 text-amber-200 border-amber-400/40 text-[10px]">
+                  Perubahan belum di-Running
+                </Badge>
+              ) : (
+                <Badge className="bg-emerald-500/20 text-emerald-200 border-emerald-400/30 text-[10px]">
+                  Terhitung
+                </Badge>
+              )}
+            </div>
+            <p className="text-[11px] text-slate-300">
+              {config.projectName} · {city.name} (I = {config.rainfallIntensityMmHr} mm/jam) ·{" "}
+              {preset.shortLabel} ({formatInt(stats.totalBuildingAreaM2)} m², {stats.massCount}{" "}
+              Massa, Maks {stats.maxFloorCount} Lt, Populasi {formatInt(config.populationCount)}{" "}
+              {popUnit})
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            onClick={onRunCalculation}
+            className={
+              hasPendingChanges
+                ? "h-7 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs shadow-sm"
+                : "h-7 bg-sky-600 hover:bg-sky-500 text-white text-xs"
+            }
+            title="Jalankan / perbarui seluruh perhitungan MEP berdasarkan input terbaru"
+          >
+            <Play className="h-3.5 w-3.5 fill-current" />
+            <span>Running</span>
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => onApplyTypologyPreset(config.typology, config.cityId)}
+            className="h-7 border-slate-600 bg-slate-800 text-slate-100 hover:bg-slate-700 hover:text-white text-xs"
+            title="Reset semua modul ke nilai standar SNI tipologi terpilih"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Terapkan Preset SNI</span>
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => setExpanded((v) => !v)}
+            className="h-7 text-slate-200 hover:bg-slate-800 hover:text-white text-xs"
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            <span>{expanded ? "Ringkas" : "Edit Proyek"}</span>
+            {expanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+          </Button>
+        </div>
+      </div>
+
+      {expanded && (
+        <CardContent className="p-4 space-y-4">
+          {/* Baris 1: Identitas Proyek & Lokasi */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <FieldRow label="Nama Proyek" htmlFor="global-project-name">
+              <Input
+                id="global-project-name"
+                className="font-sans"
+                value={config.projectName}
+                onChange={(e) => onChangeConfig({ ...config, projectName: e.target.value })}
+              />
+            </FieldRow>
+
+            <FieldRow label="Kode Dokumen / Nomor Proyek" htmlFor="global-project-code">
+              <Input
+                id="global-project-code"
+                value={config.projectCode}
+                onChange={(e) => onChangeConfig({ ...config, projectCode: e.target.value })}
+              />
+            </FieldRow>
+
+            <FieldRow label="Engineer / Konsultan MEP" htmlFor="global-engineer" badge="Paten">
+              <Input
+                id="global-engineer"
+                className="font-sans bg-slate-100 text-slate-900 font-semibold cursor-not-allowed"
+                value={PATENTED_MEP_CONSULTANT}
+                readOnly
+                disabled
+              />
+            </FieldRow>
+
+            <FieldRow
+              label="Lokasi Kota / Provinsi (Curah Hujan & Suhu)"
+              badge={`I = ${config.rainfallIntensityMmHr} mm/jam`}
+            >
+              <Select value={config.cityId} onValueChange={handleCityChange}>
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {INDONESIAN_CITIES.map((c) => (
+                    <SelectItem key={c.id} value={c.id}>
+                      <span className="inline-flex items-center gap-1.5">
+                        <MapPin className="h-3 w-3 text-sky-600" />
+                        {c.name} ({c.defaultIntensityMmHr} mm/jam, {c.outdoorDesignTempC}°C)
+                      </span>
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </FieldRow>
+          </div>
+
+          {/* Baris 2: Tipologi, Massa Bangunan & Ringkasan Total Kawasan */}
+          <div className="grid grid-cols-1 gap-3 lg:grid-cols-12 items-end">
+            <div className="lg:col-span-5">
+              <FieldRow
+                label="Tipologi Bangunan (Otomatis Mengisi Parameter SNI)"
+                badge={`Bahaya ${preset.fireHazardClass}`}
+              >
+                <Select
+                  value={config.typology}
+                  onValueChange={(val) =>
+                    onApplyTypologyPreset(val as BuildingTypologyId, config.cityId)
+                  }
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {Object.values(BUILDING_TYPOLOGIES).map((t) => (
+                      <SelectItem key={t.id} value={t.id}>
+                        <span className="inline-flex items-center gap-1.5">
+                          <Building2 className="h-3.5 w-3.5 text-sky-600" />
+                          {t.label}
+                        </span>
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </FieldRow>
+            </div>
+
+            <div className="lg:col-span-2">
+              <FieldRow label="Massa Bangunan" htmlFor="global-mass-count" unit="Massa">
+                <Input
+                  id="global-mass-count"
+                  type="number"
+                  min={1}
+                  max={20}
+                  value={config.buildingMasses.length}
+                  onChange={(e) => handleSetMassCount(Number(e.target.value))}
+                />
+              </FieldRow>
+            </div>
+
+            <div className="lg:col-span-5">
+              <div className="rounded-md border border-slate-200 bg-slate-50/90 px-3 py-2.5 flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600">
+                  <Users className="h-4 w-4 text-sky-600" />
+                  Total Populasi
+                </span>
+                <span className="font-mono text-sm font-bold text-sky-700">
+                  {formatInt(config.populationCount)} {popUnit}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Sub-panel Rincian Massa Bangunan (dengan kolom Populasi per Massa) */}
+          <div className="rounded-md border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-semibold text-slate-800 flex items-center gap-1.5">
+                  <Building2 className="h-3.5 w-3.5 text-sky-600" />
+                  Rincian Massa Bangunan ({stats.massCount} Massa)
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Atur luas per lantai, jumlah lantai, luas atap, dan populasi untuk masing-masing
+                  massa gedung
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <div
+                  className="flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px]"
+                  title="Otomatis hitung populasi setiap massa dari Luas Total Massa ÷ Okupansi SNI"
+                >
+                  <Users className="h-3.5 w-3.5 text-sky-600" />
+                  <span className="font-medium text-slate-700">Auto Populasi SNI</span>
+                  <Switch
+                    checked={config.autoPopulation}
+                    onCheckedChange={(checked) =>
+                      onChangeConfig(syncConfigWithMasses(config.buildingMasses, checked))
+                    }
+                  />
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={handleAddMass}
+                  className="h-7 text-xs bg-white border-sky-300 text-sky-700 hover:bg-sky-50"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>Tambah Massa Bangunan</span>
+                </Button>
+              </div>
+            </div>
+
+            <div className="space-y-2.5">
+              {config.buildingMasses.map((mass, idx) => {
+                const massRooms = mass.importedRooms ?? [];
+                const massRoomArea = massRooms.reduce((s, r) => s + r.areaM2 * r.quantity, 0);
+                const massRoomQty = massRooms.reduce((s, r) => s + r.quantity, 0);
+                const isPreviewOpen = expandedMassPreviewId === mass.id;
+
+                return (
+                  <div
+                    key={mass.id}
+                    className="rounded-md border border-slate-200 bg-white p-2.5 space-y-2"
+                  >
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-12 items-end">
+                      <div className="sm:col-span-3">
+                        <FieldRow label={`Nama Massa #${idx + 1}`}>
+                          <Input
+                            className="h-8 font-sans text-xs"
+                            value={mass.name}
+                            onChange={(e) => handleMassChange(idx, { name: e.target.value })}
+                          />
+                        </FieldRow>
+                      </div>
+                      <div className="sm:col-span-2">
+                        <FieldRow label="Luas / Lantai" unit="m²">
+                          <FreeNumberInput
+                            min={0}
+                            className="h-8 text-xs"
+                            value={mass.floorAreaM2}
+                            onCommit={(nextVal) =>
+                              handleMassChange(idx, {
+                                floorAreaM2: nextVal,
+                              })
+                            }
+                          />
+                        </FieldRow>
+                      </div>
+                      <div className="sm:col-span-1">
+                        <FieldRow label="Lantai" unit="Lt">
+                          <FreeNumberInput
+                            min={1}
+                            max={120}
+                            integer
+                            className="h-8 text-xs"
+                            value={mass.floorCount}
+                            onCommit={(nextVal) =>
+                              handleMassChange(idx, {
+                                floorCount: Math.max(1, nextVal),
+                              })
+                            }
+                          />
+                        </FieldRow>
+                      </div>
+                      <div className="sm:col-span-2">
+                        <FieldRow label="Luas Atap" unit="m²">
+                          <FreeNumberInput
+                            min={0}
+                            className="h-8 text-xs"
+                            value={mass.roofAreaM2}
+                            onCommit={(nextVal) =>
+                              handleMassChange(idx, {
+                                roofAreaM2: nextVal,
+                              })
+                            }
+                          />
+                        </FieldRow>
+                      </div>
+                      <div className="sm:col-span-2">
+                        <FieldRow
+                          label="Populasi"
+                          unit={popUnit}
+                          badge={config.autoPopulation ? "Auto" : "Manual"}
+                        >
+                          <FreeNumberInput
+                            min={1}
+                            integer
+                            className="h-8 text-xs"
+                            value={mass.populationCount}
+                            onCommit={(nextVal) =>
+                              handleMassChange(idx, {
+                                populationCount: Math.max(1, nextVal),
+                              })
+                            }
+                          />
+                        </FieldRow>
+                      </div>
+                      <div className="sm:col-span-2 flex items-center justify-between gap-2 pb-1">
+                        <div className="text-right flex-1">
+                          <div className="text-[10px] text-slate-400">Total Massa</div>
+                          <div className="font-mono text-xs font-semibold text-slate-800">
+                            {formatInt(mass.floorAreaM2 * mass.floorCount)} m²
+                          </div>
+                        </div>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          disabled={config.buildingMasses.length <= 1}
+                          onClick={() => handleRemoveMass(idx)}
+                          className="h-8 w-8 p-0 text-slate-400 hover:text-red-600"
+                          title="Hapus massa bangunan"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
+                    </div>
+
+                    {/* Bar Import Excel Khusus Massa Ini (Format Daftar Ruang & Kapasitas -> Lampu, LPD & AC) */}
+                    <div className="rounded border border-emerald-200/80 bg-emerald-50/40 px-2.5 py-2 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-700 shrink-0" />
+                          <span className="font-semibold text-slate-800">
+                            Daftar Ruang &amp; Kapasitas — {mass.name}:
+                          </span>
+                          <span className="text-slate-500">
+                            (Lampu &amp; LPD SNI 6197 + AC / PK SNI 6390)
+                          </span>
+                          {massRooms.length > 0 && (
+                            <Badge variant="success" className="font-mono text-[10px]">
+                              {mass.importedExcelFileName ?? "Excel Terimpor"} ({massRoomQty} rg · {formatNum(massRoomArea)} m²)
+                            </Badge>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <input
+                            ref={(el) => {
+                              massFileInputsRef.current[mass.id] = el;
+                            }}
+                            type="file"
+                            accept=".xlsx,.xls,.csv"
+                            className="hidden"
+                            onChange={(e) => handleMassExcelUpload(idx, e)}
+                          />
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => downloadRoomExcelTemplate(config.typology, mass.name)}
+                            className="h-6 px-2 text-[11px] bg-white"
+                          >
+                            <Download className="h-3 w-3" />
+                            <span>Template Excel</span>
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => massFileInputsRef.current[mass.id]?.click()}
+                            className="h-6 px-2 text-[11px] border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+                          >
+                            <Upload className="h-3 w-3" />
+                            <span>{massRooms.length > 0 ? "Ganti Excel" : "Import Excel"}</span>
+                          </Button>
+                          {massRooms.length > 0 && (
+                            <>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                onClick={() =>
+                                  setExpandedMassPreviewId(isPreviewOpen ? null : mass.id)
+                                }
+                                className="h-6 px-2 text-[11px] text-sky-700"
+                              >
+                                <span>{isPreviewOpen ? "Tutup" : "Lihat"}</span>
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => handleClearMassExcel(idx)}
+                                className="h-6 px-2 text-[11px] text-red-600 hover:text-red-700"
+                              >
+                                <X className="h-3 w-3" />
+                                <span>Hapus</span>
+                              </Button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+
+                      {isPreviewOpen && massRooms.length > 0 && (
+                        <div className="space-y-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                            <span className="font-semibold text-slate-600">Rekap per Lantai:</span>
+                            {Array.from(
+                              massRooms
+                                .reduce((map, rm) => {
+                                  const key = rm.floorLabel || "Lantai 1";
+                                  const prev = map.get(key) ?? { count: 0, area: 0 };
+                                  map.set(key, {
+                                    count: prev.count + rm.quantity,
+                                    area: prev.area + rm.areaM2 * rm.quantity,
+                                  });
+                                  return map;
+                                }, new Map<string, { count: number; area: number }>())
+                                .entries()
+                            ).map(([floor, info]) => (
+                              <Badge
+                                key={floor}
+                                variant="outline"
+                                className="bg-white font-mono text-[10px] text-slate-700"
+                              >
+                                {floor}: {info.count} rg · {formatNum(info.area)} m²
+                              </Badge>
+                            ))}
+                          </div>
+                          <div className="max-h-60 overflow-auto rounded border border-slate-200 bg-white">
+                            <Table>
+                              <TableHeader>
+                                <TableRow className="hover:bg-slate-900">
+                                  <TableHead className="w-16">Nomor</TableHead>
+                                  <TableHead>Lantai</TableHead>
+                                  <TableHead>Nama Ruangan</TableHead>
+                                  <TableHead>Fungsi Ruang (SNI 6197)</TableHead>
+                                  <TableHead className="text-right">Luas Ruangan (m²)</TableHead>
+                                  <TableHead className="text-right">Target Lux</TableHead>
+                                  <TableHead className="text-right">Maks LPD</TableHead>
+                                </TableRow>
+                              </TableHeader>
+                              <TableBody>
+                                {massRooms.map((room, roomIdx) => {
+                                  const fnLabel =
+                                    ROOM_LIGHTING_PRESETS.find((p) => p.id === room.roomFunctionId)
+                                      ?.label ?? room.roomFunctionId;
+                                  return (
+                                    <TableRow key={room.id}>
+                                      <TableCell className="font-mono text-[11px] text-slate-500">
+                                        {room.roomNumber ?? roomIdx + 1}
+                                      </TableCell>
+                                      <TableCell className="font-mono text-[11px] whitespace-nowrap">
+                                        {room.floorLabel}
+                                      </TableCell>
+                                      <TableCell className="font-medium text-[11px]">
+                                        {room.roomName}
+                                      </TableCell>
+                                      <TableCell className="text-[11px] text-slate-600">
+                                        {fnLabel}
+                                      </TableCell>
+                                      <TableCell className="text-right font-mono text-[11px] whitespace-nowrap">
+                                        {formatNum(room.areaM2)} m²
+                                        {room.quantity > 1 && (
+                                          <span className="ml-1 text-[10px] text-sky-700 font-semibold">
+                                            (×{room.quantity})
+                                          </span>
+                                        )}
+                                      </TableCell>
+                                      <TableCell className="text-right font-mono text-[11px]">
+                                        {room.targetLux} lx
+                                      </TableCell>
+                                      <TableCell className="text-right font-mono text-[11px]">
+                                        {formatNum(room.maxLpdLimit, 1)} W/m²
+                                      </TableCell>
+                                    </TableRow>
+                                  );
+                                })}
+                              </TableBody>
+                            </Table>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {excelError && (
+              <div className="rounded border border-red-200 bg-red-50 px-3 py-2 text-[11px] text-red-800">
+                {excelError}
+              </div>
+            )}
+
+            {excelWarnings.length > 0 && (
+              <div className="rounded border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900 space-y-0.5">
+                {excelWarnings.map((w, i) => (
+                  <div key={i}>• {w}</div>
+                ))}
+              </div>
+            )}
+
+            {config.importedRooms.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px]">
+                <span className="font-semibold text-slate-700">Akumulasi Seluruh Massa:</span>
+                <Badge variant="outline" className="bg-white font-mono text-[10px]">
+                  {config.importedRooms.length} tipe ruang ({totalImportedRoomQty} total ruang)
+                </Badge>
+                <Badge variant="outline" className="bg-white font-mono text-[10px]">
+                  Total Luas Terdata: {formatNum(totalImportedRoomArea)} m²
+                </Badge>
+              </div>
+            )}
+          </div>
+
+          {/* Sub-panel Opsional: Analisis Perhitungan Berbasis File CAD / BIM (DWG / DXF / Revit) */}
+          <div className="rounded-md border border-indigo-200/90 bg-indigo-50/30 p-3 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
+                  <Box className="h-3.5 w-3.5 text-indigo-600" />
+                  <span>Analisis Input CAD / BIM (AutoCAD DWG / DXF / Revit RVT / IFC)</span>
+                  <Badge variant="outline" className="text-[10px] bg-white text-indigo-700 border-indigo-200">
+                    Opsional
+                  </Badge>
+                </h3>
+                <p className="text-[11px] text-slate-600">
+                  Unggah file <span className="font-mono">.dwg / .dxf / .rvt / .ifc</span> untuk
+                  mengekstrak atau memverifikasi geometri ruang, tinggi plafon, WWR kaca (HVAC),
+                  panjang feeder listrik, &amp; tinggi statis pompa guna memaksimalkan akurasi hitungan.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  ref={cadBimInputRef}
+                  type="file"
+                  accept=".dwg,.dxf,.rvt,.ifc"
+                  className="hidden"
+                  onChange={handleCadBimUpload}
+                />
+                <div className="flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px]">
+                  <Ruler className="h-3 w-3 text-indigo-600" />
+                  <span className="text-slate-600">Unit CAD:</span>
+                  <select
+                    aria-label="Satuan Unit CAD"
+                    className="bg-transparent font-mono font-semibold text-slate-800 outline-none"
+                    value={cadBim.cadUnitScale}
+                    onChange={(e) =>
+                      handleUpdateCadBim({
+                        cadUnitScale: e.target.value as "mm" | "cm" | "m",
+                      })
+                    }
+                  >
+                    <option value="mm">mm</option>
+                    <option value="cm">cm</option>
+                    <option value="m">m</option>
+                  </select>
+                </div>
+
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => cadBimInputRef.current?.click()}
+                  className="h-7 text-xs border-indigo-300 bg-white text-indigo-800 hover:bg-indigo-50"
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>Upload DWG / Revit</span>
+                </Button>
+
+                {cadBim.fileName && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={handleClearCadBim}
+                    className="h-7 text-xs text-red-600 hover:text-red-700"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                    <span>Reset CAD/BIM</span>
+                  </Button>
+                )}
+
+                <div className="flex items-center gap-1.5 rounded-md border border-indigo-200 bg-white px-2.5 py-1 text-[11px]">
+                  <Layers className="h-3.5 w-3.5 text-indigo-600" />
+                  <span className="font-medium text-slate-800">Terapkan ke Hitungan</span>
+                  <Switch
+                    checked={cadBim.enabled}
+                    onCheckedChange={(checked) => handleUpdateCadBim({ enabled: checked })}
+                  />
+                </div>
+              </div>
+            </div>
+
+            {cadBimError && (
+              <div className="rounded border border-red-200 bg-red-50 px-3 py-2 text-[11px] text-red-800">
+                {cadBimError}
+              </div>
+            )}
+
+            {(cadBim.fileName || cadBim.enabled) && (
+              <div className="space-y-2.5 rounded-md border border-indigo-200/80 bg-white p-2.5">
+                <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
+                  {cadBim.fileName && (
+                    <Badge variant="outline" className="bg-indigo-50 text-indigo-800 border-indigo-200">
+                      File: {cadBim.fileName}
+                    </Badge>
+                  )}
+                  {cadBim.fileVersionInfo && (
+                    <Badge variant="outline" className="bg-slate-50 text-slate-700">
+                      {cadBim.fileVersionInfo}
+                    </Badge>
+                  )}
+                  <Badge
+                    variant={cadBim.parseStatus === "PARSED_GEOMETRY" ? "success" : "warning"}
+                  >
+                    {cadBim.parseStatus === "PARSED_GEOMETRY"
+                      ? `Geometri Terbaca (${cadBim.metrics.detectedRoomCount} Ruang)`
+                      : "Parameter Geometri Terverifikasi Manual"}
+                  </Badge>
+                </div>
+
+                {cadBim.summaryNotes.length > 0 && (
+                  <div className="rounded border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-700 space-y-0.5">
+                    {cadBim.summaryNotes.map((note, idx) => (
+                      <div key={idx}>• {note}</div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+                  <FieldRow label="Luas Lantai Total" unit="m²">
+                    <FreeNumberInput
+                      min={0}
+                      className="h-8 text-xs"
+                      value={cadBim.metrics.totalAreaM2}
+                      onCommit={(nextVal) =>
+                        handleUpdateCadMetrics({
+                          totalAreaM2: nextVal,
+                        })
+                      }
+                    />
+                  </FieldRow>
+
+                  <FieldRow label="Tinggi Gedung" unit="m">
+                    <FreeNumberInput
+                      min={1}
+                      className="h-8 text-xs"
+                      value={cadBim.metrics.buildingHeightM}
+                      onCommit={(nextVal) =>
+                        handleUpdateCadMetrics({
+                          buildingHeightM: nextVal,
+                        })
+                      }
+                    />
+                  </FieldRow>
+
+                  <FieldRow label="Tinggi Plafon" unit="m">
+                    <FreeNumberInput
+                      min={1}
+                      className="h-8 text-xs"
+                      value={cadBim.metrics.ceilingHeightM}
+                      onCommit={(nextVal) =>
+                        handleUpdateCadMetrics({
+                          ceilingHeightM: nextVal,
+                        })
+                      }
+                    />
+                  </FieldRow>
+
+                  <FieldRow label="Rasio Kaca (WWR)" unit="%">
+                    <FreeNumberInput
+                      min={0}
+                      max={100}
+                      className="h-8 text-xs"
+                      value={cadBim.metrics.windowWallRatioPct}
+                      onCommit={(nextVal) =>
+                        handleUpdateCadMetrics({
+                          windowWallRatioPct: nextVal,
+                        })
+                      }
+                    />
+                  </FieldRow>
+
+                  <FieldRow label="Feeder Terjauh" unit="m">
+                    <FreeNumberInput
+                      min={0}
+                      className="h-8 text-xs"
+                      value={cadBim.metrics.maxFeederLengthM}
+                      onCommit={(nextVal) =>
+                        handleUpdateCadMetrics({
+                          maxFeederLengthM: nextVal,
+                        })
+                      }
+                    />
+                  </FieldRow>
+
+                  <div className="flex flex-col justify-end">
+                    <div className="flex items-center justify-between rounded border border-slate-200 bg-slate-50 px-2 py-1.5 text-[10px]">
+                      <span className="text-slate-700 font-medium leading-tight">
+                        Sinkron Luas ke Massa
+                      </span>
+                      <Switch
+                        checked={cadBim.applyGeometryToMass}
+                        onCheckedChange={(checked) =>
+                          handleUpdateCadBim({ applyGeometryToMass: checked })
+                        }
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Baris Bawah: Preset SNI Aktif + Tombol Running */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-sky-200 bg-sky-50/70 px-3 py-2 text-[11px] text-slate-700">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-semibold text-sky-900">
+                Preset SNI Aktif ({preset.shortLabel}):
+              </span>
+              <Badge variant="outline" className="bg-white font-mono text-[10px]">
+                Lux: {preset.defaultTargetLux} lx (Maks LPD {preset.defaultMaxLpd} W/m²)
+              </Badge>
+              <Badge variant="outline" className="bg-white font-mono text-[10px]">
+                Air: {preset.waterDemandLPerCapita} {preset.waterUnitLabel}
+              </Badge>
+              <Badge variant="outline" className="bg-white font-mono text-[10px]">
+                Okupansi: {preset.occupantDensityM2PerPerson} m²/org
+              </Badge>
+              <Badge variant="outline" className="bg-white font-mono text-[10px]">
+                HVAC: {preset.indoorDesignTempC}°C / {preset.freshAirCfmPerPerson} CFM/org
+              </Badge>
+              <Badge variant="outline" className="bg-white font-mono text-[10px]">
+                Genset Esensial: {preset.essentialLoadPercent}%
+              </Badge>
+            </div>
+
+            <Button
+              type="button"
+              size="sm"
+              onClick={onRunCalculation}
+              className={
+                hasPendingChanges
+                  ? "h-8 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs shadow-sm animate-pulse"
+                  : "h-8 bg-slate-900 hover:bg-slate-800 text-white text-xs"
+              }
+            >
+              {hasPendingChanges ? (
+                <Play className="h-3.5 w-3.5 fill-current" />
+              ) : (
+                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+              )}
+              <span>{hasPendingChanges ? "Running Perhitungan" : "Perhitungan Terkini (Re-Run)"}</span>
+            </Button>
+          </div>
+        </CardContent>
+      )}
+    </Card>
+  );
+}

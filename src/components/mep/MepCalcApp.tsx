@@ -1,0 +1,1007 @@
+"use client";
+
+import { useCallback, useMemo, useRef, useState } from "react";
+import { useReactToPrint } from "react-to-print";
+import {
+  Activity,
+  Building2,
+  CheckCircle2,
+  CloudLightning,
+  CloudRain,
+  Compass,
+  Container,
+  Droplets,
+  FileDown,
+  Flame,
+  Gauge,
+  LayoutDashboard,
+  Lightbulb,
+  Play,
+  Printer,
+  Radio,
+  Snowflake,
+  Waves,
+  Zap,
+} from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  buildEquipmentSchedule,
+  calculateDrainage,
+  calculateElectrical,
+  calculateFireProtection,
+  calculateHvac,
+  calculateLighting,
+  calculateLightningProtection,
+  calculateLowCurrent,
+  calculatePump,
+  calculateSanitation,
+  calculateWaterSupply,
+} from "@/lib/sni/calculations";
+import {
+  buildDefaultsForTypology,
+  PATENTED_MEP_CONSULTANT,
+  summarizeBuildingMasses,
+  type AllModuleInputs,
+} from "@/lib/sni/defaults";
+import { exportEngineeringReportPdf } from "@/lib/sni/exportPdf";
+import { BUILDING_TYPOLOGIES, INDONESIAN_CITIES } from "@/lib/sni/presets";
+import type {
+  BuildingTypologyId,
+  GlobalProjectConfig,
+  ImportedLightingRoom,
+} from "@/lib/sni/types";
+import { cn, formatNum } from "@/lib/utils";
+import { ExecutiveSummary } from "./ExecutiveSummary";
+import { GlobalProjectPanel } from "./GlobalProjectPanel";
+import { Module1Lighting } from "./Module1Lighting";
+import { Module2Electrical } from "./Module2Electrical";
+import { Module3WaterSupply } from "./Module3WaterSupply";
+import { Module4Pump } from "./Module4Pump";
+import { Module5Hvac } from "./Module5Hvac";
+import { Module6Sanitation } from "./Module6Sanitation";
+import { Module7Drainage } from "./Module7Drainage";
+import { Module8Fire } from "./Module8Fire";
+import { ModuleL01BuildingData } from "./ModuleL01BuildingData";
+import { ModuleL11LightningProtection } from "./ModuleL11LightningProtection";
+import { ModuleL14LowCurrent } from "./ModuleL14LowCurrent";
+import { PrintableReportSheet } from "./PrintableReportSheet";
+
+type ModuleTabId =
+  | "summary"
+  | "building"
+  | "water"
+  | "tank"
+  | "pump"
+  | "booster"
+  | "pump_head"
+  | "sanitation"
+  | "drainage"
+  | "hvac"
+  | "lighting"
+  | "lightning"
+  | "electrical"
+  | "fire"
+  | "low_current";
+
+const NAV_ITEMS: {
+  id: ModuleTabId;
+  code: string;
+  label: string;
+  sni: string;
+  icon: typeof LayoutDashboard;
+}[] = [
+  { id: "summary", code: "00", label: "Ringkasan & Pengesahan", sni: "Daftar L-01..L-14", icon: LayoutDashboard },
+  { id: "building", code: "L-01", label: "Data Bangunan", sni: "Massa, Excel & CAD", icon: Building2 },
+  { id: "water", code: "L-02", label: "Air Bersih", sni: "SNI 03-7065-2005", icon: Droplets },
+  { id: "tank", code: "L-03", label: "GWT & Roof Tank", sni: "SNI 8153:2015", icon: Container },
+  { id: "pump", code: "L-04", label: "Daya Pompa", sni: "Pompa Transfer", icon: Gauge },
+  { id: "booster", code: "L-05", label: "Pompa Booster", sni: "Parallel Alternated", icon: Activity },
+  { id: "pump_head", code: "L-06", label: "Head Pump & Power", sni: "Hazen-Williams", icon: Gauge },
+  { id: "sanitation", code: "L-07", label: "Air Limbah (STP)", sni: "SNI 2398:2017", icon: Waves },
+  { id: "drainage", code: "L-08", label: "Air Hujan & Resapan", sni: "SNI 8153 / 03-2453", icon: CloudRain },
+  { id: "hvac", code: "L-09", label: "Beban Pendinginan", sni: "SNI 6390:2020", icon: Snowflake },
+  { id: "lighting", code: "L-10", label: "Beban Penerangan", sni: "SNI 6197:2020", icon: Lightbulb },
+  { id: "lightning", code: "L-11", label: "Penangkal Petir", sni: "SNI 03-7015-2004", icon: CloudLightning },
+  { id: "electrical", code: "L-12", label: "Skedul Beban Listrik", sni: "PUIL 2020", icon: Zap },
+  { id: "fire", code: "L-13", label: "Proteksi Kebakaran", sni: "SNI 03-1745", icon: Flame },
+  { id: "low_current", code: "L-14", label: "Arus Lemah (LAL)", sni: "SNI 03-3985 & CCTV", icon: Radio },
+];
+
+function synchronizeInputsForRun(
+  draft: AllModuleInputs,
+  prevGlobal?: GlobalProjectConfig
+): AllModuleInputs {
+  const cad = draft.global.cadBimAnalysis;
+  const preset = BUILDING_TYPOLOGIES[draft.global.typology];
+
+  let nextGlobal: GlobalProjectConfig = {
+    ...draft.global,
+    engineerName: PATENTED_MEP_CONSULTANT,
+  };
+
+  if (cad?.enabled && cad.applyGeometryToMass && cad.metrics.totalAreaM2 > 0) {
+    const firstMass = nextGlobal.buildingMasses[0] ?? {
+      id: "mass-1",
+      name: "Massa 1 (Gedung CAD/BIM)",
+      floorAreaM2: 800,
+      floorCount: 1,
+      roofAreaM2: 800,
+      populationCount: 80,
+    };
+    const floors = Math.max(1, cad.metrics.floorCount || firstMass.floorCount);
+    const floorArea = Math.max(20, Math.round(cad.metrics.totalAreaM2 / floors));
+    const pop = nextGlobal.autoPopulation
+      ? Math.max(1, Math.round((floorArea * floors) / preset.occupantDensityM2PerPerson))
+      : firstMass.populationCount;
+    const updatedMasses = [
+      {
+        ...firstMass,
+        floorAreaM2: floorArea,
+        floorCount: floors,
+        roofAreaM2: Math.max(20, cad.metrics.roofAreaM2 || floorArea),
+        populationCount: pop,
+      },
+      ...nextGlobal.buildingMasses.slice(1),
+    ];
+    const nextStats = summarizeBuildingMasses(updatedMasses);
+    nextGlobal = {
+      ...nextGlobal,
+      buildingMasses: updatedMasses,
+      floorAreaM2: updatedMasses.length === 1 ? floorArea : nextStats.avgFloorAreaM2,
+      floorCount: nextStats.maxFloorCount,
+      roofAreaM2: nextStats.totalRoofAreaM2,
+      populationCount: nextStats.totalPopulation,
+    };
+  }
+
+  const stats = summarizeBuildingMasses(nextGlobal.buildingMasses);
+  const prevStats = prevGlobal ? summarizeBuildingMasses(prevGlobal.buildingMasses) : stats;
+
+  const geometryChanged =
+    !prevGlobal ||
+    stats.totalBuildingAreaM2 !== prevStats.totalBuildingAreaM2 ||
+    stats.maxFloorCount !== prevStats.maxFloorCount ||
+    stats.totalRoofAreaM2 !== prevStats.totalRoofAreaM2 ||
+    stats.massCount !== prevStats.massCount ||
+    cad?.enabled !== prevGlobal.cadBimAnalysis?.enabled;
+  const cityChanged = !prevGlobal || nextGlobal.cityId !== prevGlobal.cityId;
+  const roomsChanged =
+    !prevGlobal ||
+    JSON.stringify(nextGlobal.importedRooms) !== JSON.stringify(prevGlobal.importedRooms);
+
+  const city =
+    INDONESIAN_CITIES.find((c) => c.id === nextGlobal.cityId) ?? INDONESIAN_CITIES[0];
+
+  const lighting = {
+    ...draft.lighting,
+    importedRooms: nextGlobal.importedRooms,
+    ceilingHeightM: cad?.enabled ? cad.metrics.ceilingHeightM : draft.lighting.ceilingHeightM,
+    roomCount:
+      nextGlobal.importedRooms.length === 0 && geometryChanged
+        ? Math.max(
+            1,
+            Math.round(
+              stats.totalBuildingAreaM2 /
+                Math.max(1, draft.lighting.lengthM * draft.lighting.widthM)
+            )
+          )
+        : draft.lighting.roomCount,
+  };
+  const lightingRes = calculateLighting(lighting);
+
+  const effBuildingHeightM = cad?.enabled ? cad.metrics.buildingHeightM : stats.maxFloorCount * 4;
+
+  const fire = draft.fire.syncFromGlobal
+    ? {
+        ...draft.fire,
+        buildingMasses: nextGlobal.buildingMasses,
+        areaPerFloorM2: stats.avgFloorAreaM2,
+        floorCount: stats.maxFloorCount,
+        buildingHeightM: effBuildingHeightM,
+      }
+    : draft.fire;
+  const fireRes = calculateFireProtection(fire);
+
+  const water = {
+    ...draft.water,
+    occupantsCount: draft.water.syncPopulationFromGlobal
+      ? nextGlobal.populationCount
+      : draft.water.occupantsCount,
+    fireReserveM3: Number(fireRes.totalFireReserveM3.toFixed(1)),
+  };
+  const waterRes = calculateWaterSupply(water);
+
+  const pumpBase = geometryChanged
+    ? {
+        ...draft.pump,
+        staticHeadM: effBuildingHeightM + 6,
+        pipeLengthM: effBuildingHeightM + 35,
+        boosterUpperFloorsCount: Math.min(3, stats.maxFloorCount),
+      }
+    : draft.pump;
+  const pump = pumpBase.syncFlowFromMod3
+    ? { ...pumpBase, flowRateLpm: waterRes.transferPumpFlowLpm }
+    : pumpBase;
+  const pumpRes = calculatePump(pump);
+
+  let hvacBase = {
+    ...draft.hvac,
+    outdoorTempC: cityChanged ? city.outdoorDesignTempC : draft.hvac.outdoorTempC,
+    ceilingHeightM: cad?.enabled ? cad.metrics.ceilingHeightM : draft.hvac.ceilingHeightM,
+  };
+  if (roomsChanged || geometryChanged) {
+    if (nextGlobal.importedRooms.length > 0) {
+      const totalQty = Math.max(
+        1,
+        nextGlobal.importedRooms.reduce((sum, r) => sum + r.quantity, 0)
+      );
+      const totalImportedArea = nextGlobal.importedRooms.reduce(
+        (sum, r) => sum + r.areaM2 * r.quantity,
+        0
+      );
+      const avgZoneArea = Number(Math.max(4, totalImportedArea / totalQty).toFixed(1));
+      const estZoneWallM = 4 * Math.sqrt(avgZoneArea);
+      const glassAreaM2 = cad?.enabled
+        ? Number(((estZoneWallM * hvacBase.ceilingHeightM * cad.metrics.windowWallRatioPct) / 100 * 0.45).toFixed(1))
+        : hvacBase.glassAreaM2;
+      hvacBase = {
+        ...hvacBase,
+        zoneCount: totalQty,
+        roomAreaM2: avgZoneArea,
+        glassAreaM2: Math.max(1, glassAreaM2),
+        occupantsCount: Math.max(1, Math.round(nextGlobal.populationCount / totalQty)),
+        equipmentPowerW: Math.round(avgZoneArea * preset.socketLoadWPerM2 * 0.6),
+      };
+    } else if (geometryChanged) {
+      const estZoneWallM = 4 * Math.sqrt(Math.max(4, hvacBase.roomAreaM2));
+      const glassAreaM2 = cad?.enabled
+        ? Number(((estZoneWallM * hvacBase.ceilingHeightM * cad.metrics.windowWallRatioPct) / 100 * 0.45).toFixed(1))
+        : hvacBase.glassAreaM2;
+      hvacBase = {
+        ...hvacBase,
+        glassAreaM2: Math.max(1, glassAreaM2),
+        zoneCount: Math.max(
+          1,
+          Math.round(stats.totalBuildingAreaM2 / Math.max(4, hvacBase.roomAreaM2))
+        ),
+      };
+    }
+  }
+  const lightingPerHvacZoneW = Math.round(
+    lightingRes.totalBuildingLightingW / Math.max(1, hvacBase.zoneCount)
+  );
+  const hvac = {
+    ...(hvacBase.syncLightingFromMod1
+      ? { ...hvacBase, lightingPowerW: lightingPerHvacZoneW }
+      : hvacBase),
+    importedRooms: nextGlobal.importedRooms,
+    roomLightingResults: lightingRes.roomResults,
+    occupantDensityM2PerPerson: preset.occupantDensityM2PerPerson,
+    socketLoadWPerM2: preset.socketLoadWPerM2,
+  };
+  const hvacRes = calculateHvac(hvac);
+
+  const electricalBase = geometryChanged
+    ? {
+        ...draft.electrical,
+        socketLoadKw: Number(
+          ((stats.totalBuildingAreaM2 * preset.socketLoadWPerM2) / 1000).toFixed(1)
+        ),
+        liftLoadKw: nextGlobal.buildingMasses.reduce(
+          (sum, m) => sum + (m.floorCount >= 3 ? m.floorCount * 7.5 : 0),
+          0
+        ),
+        otherLoadKw: Number((stats.totalBuildingAreaM2 * 0.005).toFixed(1)),
+      }
+    : draft.electrical;
+
+  const electrical = {
+    ...electricalBase,
+    lightingLoadKw: electricalBase.syncLightingFromMod1
+      ? Number(lightingRes.totalBuildingLightingKw.toFixed(2))
+      : electricalBase.lightingLoadKw,
+    hvacLoadKw: electricalBase.syncHvacFromMod5
+      ? Number(hvacRes.estimatedCompressorElecKw.toFixed(2))
+      : electricalBase.hvacLoadKw,
+    pumpLoadKw: electricalBase.syncPumpFromMod4
+      ? Number(pumpRes.recommendedMotorKw.toFixed(2))
+      : electricalBase.pumpLoadKw,
+  };
+
+  const sanitation = draft.sanitation.syncFromWaterMod
+    ? {
+        ...draft.sanitation,
+        occupantsCount: water.occupantsCount,
+        cleanWaterPerCapitaL: water.unitConsumptionLiters,
+      }
+    : draft.sanitation;
+
+  const drainage = draft.drainage.syncFromGlobal
+    ? {
+        ...draft.drainage,
+        catchmentAreaM2: stats.totalRoofAreaM2,
+        rainfallIntensityMmHr: nextGlobal.rainfallIntensityMmHr,
+      }
+    : draft.drainage;
+
+  const primaryArea = nextGlobal.buildingMasses[0]?.floorAreaM2 ?? stats.avgFloorAreaM2;
+  const approxLengthM = Math.max(10, Math.round(Math.sqrt(primaryArea * 1.6)));
+  const approxWidthM = Math.max(8, Math.round(primaryArea / approxLengthM));
+  const lightningProtection = draft.lightningProtection.syncFromGlobal
+    ? {
+        ...draft.lightningProtection,
+        buildingLengthM: approxLengthM,
+        buildingWidthM: approxWidthM,
+        buildingHeightM: effBuildingHeightM,
+      }
+    : draft.lightningProtection;
+
+  return {
+    ...draft,
+    global: nextGlobal,
+    lighting,
+    electrical,
+    water,
+    pump,
+    hvac,
+    sanitation,
+    drainage,
+    fire,
+    lightningProtection,
+  };
+}
+
+export function MepCalcApp() {
+  const [activeTab, setActiveTab] = useState<ModuleTabId>("summary");
+  const [initialSynced] = useState<AllModuleInputs>(() =>
+    synchronizeInputsForRun(buildDefaultsForTypology("office", "gorontalo"))
+  );
+  const [draftInputs, setDraftInputs] = useState<AllModuleInputs>(initialSynced);
+  const [committedInputs, setCommittedInputs] = useState<AllModuleInputs>(initialSynced);
+  const [statusBanner, setStatusBanner] = useState<{
+    text: string;
+    tone: "info" | "success";
+  } | null>(null);
+
+  const hasPendingChanges = useMemo(
+    () => JSON.stringify(draftInputs) !== JSON.stringify(committedInputs),
+    [draftInputs, committedInputs]
+  );
+
+  const printRef = useRef<HTMLDivElement>(null);
+  const handlePrint = useReactToPrint({
+    contentRef: printRef,
+    documentTitle: `MEP-Calc-SNI_${committedInputs.global.projectCode}`,
+  });
+
+  const handleGlobalChange = useCallback((nextGlobal: GlobalProjectConfig) => {
+    setDraftInputs((prev) => ({
+      ...prev,
+      global: {
+        ...nextGlobal,
+        engineerName: PATENTED_MEP_CONSULTANT,
+      },
+      lighting: {
+        ...prev.lighting,
+        importedRooms: nextGlobal.importedRooms,
+      },
+    }));
+  }, []);
+
+  const handleImportRoomsFromModule = useCallback(
+    (rooms: ImportedLightingRoom[], fileName?: string) => {
+      setDraftInputs((prev) => {
+        const updatedMasses = prev.global.buildingMasses.map((m, idx) =>
+          idx === 0
+            ? {
+                ...m,
+                importedRooms: rooms.map((r, rIdx) => ({
+                  ...r,
+                  id: `${m.id}-room-${rIdx + 1}`,
+                  massName: m.name,
+                })),
+                importedExcelFileName: fileName,
+              }
+            : m
+        );
+        const allRooms = updatedMasses.flatMap((m) => m.importedRooms ?? []);
+        return {
+          ...prev,
+          global: {
+            ...prev.global,
+            buildingMasses: updatedMasses,
+            importedRooms: allRooms,
+            importedExcelFileName: fileName,
+          },
+          lighting: {
+            ...prev.lighting,
+            importedRooms: allRooms,
+          },
+        };
+      });
+    },
+    []
+  );
+
+  const handleApplyTypologyPreset = useCallback(
+    (typology: BuildingTypologyId, cityId: string) => {
+      setDraftInputs((prev) =>
+        buildDefaultsForTypology(typology, cityId, {
+          projectName: prev.global.projectName,
+          projectCode: prev.global.projectCode,
+          engineerName: prev.global.engineerName,
+        })
+      );
+      setStatusBanner({
+        text: `Preset SNI untuk tipologi "${typology.toUpperCase()}" dimuat ke form input. Klik tombol Running untuk menjalankan perhitungan.`,
+        tone: "info",
+      });
+    },
+    []
+  );
+
+  const handleRunCalculation = useCallback(() => {
+    const syncedInputs = synchronizeInputsForRun(draftInputs, committedInputs.global);
+    const stats = summarizeBuildingMasses(syncedInputs.global.buildingMasses);
+
+    setDraftInputs(syncedInputs);
+    setCommittedInputs(syncedInputs);
+
+    const nowTime = new Date().toLocaleTimeString("id-ID", {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+    setStatusBanner({
+      text: `Running selesai pada ${nowTime} — Seluruh lampiran L-01 s/d L-13 & ringkasan eksekutif telah diperbarui (${stats.massCount} massa, ${stats.totalBuildingAreaM2.toLocaleString("id-ID")} m², ${syncedInputs.global.populationCount.toLocaleString("id-ID")} populasi).`,
+      tone: "success",
+    });
+  }, [draftInputs, committedInputs]);
+
+  // Derived cross-module calculations in strict DAG order (ONLY recalculated from committedInputs)
+  const computed = useMemo(() => {
+    const stats = summarizeBuildingMasses(committedInputs.global.buildingMasses);
+    const lightingResult = calculateLighting(committedInputs.lighting);
+
+    const fireInput = committedInputs.fire.syncFromGlobal
+      ? {
+          ...committedInputs.fire,
+          buildingMasses: committedInputs.global.buildingMasses,
+          areaPerFloorM2: stats.avgFloorAreaM2,
+          floorCount: stats.maxFloorCount,
+        }
+      : committedInputs.fire;
+    const fireResult = calculateFireProtection(fireInput);
+
+    const waterInput = {
+      ...committedInputs.water,
+      occupantsCount: committedInputs.water.syncPopulationFromGlobal
+        ? committedInputs.global.populationCount
+        : committedInputs.water.occupantsCount,
+      fireReserveM3: fireResult.totalFireReserveM3,
+    };
+    const waterResult = calculateWaterSupply(waterInput);
+
+    const pumpInput = committedInputs.pump.syncFlowFromMod3
+      ? {
+          ...committedInputs.pump,
+          flowRateLpm: waterResult.transferPumpFlowLpm,
+        }
+      : committedInputs.pump;
+    const pumpResult = calculatePump(pumpInput);
+
+    const lightingPerHvacZoneW = Math.round(
+      lightingResult.totalBuildingLightingW / Math.max(1, committedInputs.hvac.zoneCount)
+    );
+    const activePreset = BUILDING_TYPOLOGIES[committedInputs.global.typology];
+    const hvacInput = {
+      ...(committedInputs.hvac.syncLightingFromMod1
+        ? {
+            ...committedInputs.hvac,
+            lightingPowerW: lightingPerHvacZoneW,
+          }
+        : committedInputs.hvac),
+      importedRooms: committedInputs.global.importedRooms,
+      roomLightingResults: lightingResult.roomResults,
+      occupantDensityM2PerPerson: activePreset.occupantDensityM2PerPerson,
+      socketLoadWPerM2: activePreset.socketLoadWPerM2,
+    };
+    const hvacResult = calculateHvac(hvacInput);
+
+    const electricalInput = {
+      ...committedInputs.electrical,
+      lightingLoadKw: committedInputs.electrical.syncLightingFromMod1
+        ? Number(lightingResult.totalBuildingLightingKw.toFixed(2))
+        : committedInputs.electrical.lightingLoadKw,
+      hvacLoadKw: committedInputs.electrical.syncHvacFromMod5
+        ? Number(hvacResult.estimatedCompressorElecKw.toFixed(2))
+        : committedInputs.electrical.hvacLoadKw,
+      pumpLoadKw: committedInputs.electrical.syncPumpFromMod4
+        ? Number(pumpResult.recommendedMotorKw.toFixed(2))
+        : committedInputs.electrical.pumpLoadKw,
+    };
+    const cadBim = committedInputs.global.cadBimAnalysis;
+    const electricalResult = calculateElectrical(
+      electricalInput,
+      committedInputs.global.typology,
+      cadBim?.enabled ? cadBim.metrics.maxFeederLengthM : 45
+    );
+
+    const sanitationInput = committedInputs.sanitation.syncFromWaterMod
+      ? {
+          ...committedInputs.sanitation,
+          occupantsCount: waterInput.occupantsCount,
+          cleanWaterPerCapitaL: waterInput.unitConsumptionLiters,
+        }
+      : committedInputs.sanitation;
+    const sanitationResult = calculateSanitation(sanitationInput);
+
+    const drainageInput = committedInputs.drainage.syncFromGlobal
+      ? {
+          ...committedInputs.drainage,
+          catchmentAreaM2: stats.totalRoofAreaM2,
+          rainfallIntensityMmHr: committedInputs.global.rainfallIntensityMmHr,
+        }
+      : committedInputs.drainage;
+    const drainageResult = calculateDrainage(drainageInput);
+
+    const primaryArea =
+      committedInputs.global.buildingMasses[0]?.floorAreaM2 ?? stats.avgFloorAreaM2;
+    const approxLengthM = Math.max(10, Math.round(Math.sqrt(primaryArea * 1.6)));
+    const approxWidthM = Math.max(8, Math.round(primaryArea / approxLengthM));
+    const lightningInput = committedInputs.lightningProtection.syncFromGlobal
+      ? {
+          ...committedInputs.lightningProtection,
+          buildingLengthM: approxLengthM,
+          buildingWidthM: approxWidthM,
+          buildingHeightM: cadBim?.enabled ? cadBim.metrics.buildingHeightM : stats.maxFloorCount * 4,
+        }
+      : committedInputs.lightningProtection;
+    const lightningResult = calculateLightningProtection(lightningInput);
+
+    const lowCurrentResult = calculateLowCurrent({
+      totalAreaM2: stats.totalBuildingAreaM2,
+      floorCount: stats.maxFloorCount,
+      populationCount: committedInputs.global.populationCount,
+      ceilingHeightM: cadBim?.enabled
+        ? cadBim.metrics.ceilingHeightM
+        : committedInputs.lighting.ceilingHeightM,
+      cadBimDetectorOverride: cadBim?.enabled ? cadBim.metrics.fixtureCounts.fireDetectors : undefined,
+      cadBimCctvOverride: cadBim?.enabled ? cadBim.metrics.fixtureCounts.cctvCameras : undefined,
+    });
+
+    const schedule = buildEquipmentSchedule({
+      global: committedInputs.global,
+      lighting: lightingResult,
+      electrical: electricalResult,
+      water: waterResult,
+      pump: pumpResult,
+      hvac: hvacResult,
+      sanitation: sanitationResult,
+      drainage: drainageResult,
+      fire: fireResult,
+      lightningProtection: lightningResult,
+      lowCurrent: lowCurrentResult,
+    });
+
+    return {
+      stats,
+      approxLengthM,
+      approxWidthM,
+      lightingPerHvacZoneW,
+      lightingResult,
+      electricalInput,
+      electricalResult,
+      waterInput,
+      waterResult,
+      pumpInput,
+      pumpResult,
+      hvacInput,
+      hvacResult,
+      sanitationInput,
+      sanitationResult,
+      drainageInput,
+      drainageResult,
+      fireInput,
+      fireResult,
+      lightningInput,
+      lightningResult,
+      lowCurrentResult,
+      schedule,
+    };
+  }, [committedInputs]);
+
+  const handleExportPdf = () => {
+    exportEngineeringReportPdf({
+      global: committedInputs.global,
+      lighting: computed.lightingResult,
+      electrical: computed.electricalResult,
+      water: computed.waterResult,
+      pump: computed.pumpResult,
+      hvac: computed.hvacResult,
+      sanitation: computed.sanitationResult,
+      drainage: computed.drainageResult,
+      fire: computed.fireResult,
+      lightningProtection: computed.lightningResult,
+      lowCurrent: computed.lowCurrentResult,
+      schedule: computed.schedule,
+      electricalInput: computed.electricalInput,
+      waterInput: computed.waterInput,
+      pumpInput: computed.pumpInput,
+      hvacInput: computed.hvacInput,
+      sanitationInput: computed.sanitationInput,
+      drainageInput: computed.drainageInput,
+      fireInput: computed.fireInput,
+      lightningInput: computed.lightningInput,
+    });
+  };
+
+  return (
+    <div className="min-h-screen flex flex-col">
+      {/* Top Blueprint Navigation Header */}
+      <header className="sticky top-0 z-40 border-b border-slate-800 bg-slate-950/95 text-white backdrop-blur no-print">
+        <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-3 px-4 py-2.5">
+          <div className="flex items-center gap-3">
+            <div className="flex h-9 w-9 items-center justify-center rounded-md border border-sky-400/40 bg-sky-500/15 text-sky-400">
+              <Compass className="h-5 w-5" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h1 className="text-base font-bold tracking-tight text-white">MEP-Calc SNI</h1>
+                <Badge className="bg-sky-500/20 text-sky-300 border-sky-400/30 text-[10px] font-mono">
+                  v1.0 SNI Suite
+                </Badge>
+              </div>
+              <p className="text-[11px] text-slate-400 hidden sm:block">
+                Kalkulator Rekayasa Dasar Mekanikal, Elektrikal & Plambing Gedung Indonesia
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <div className="hidden xl:flex items-center gap-3 mr-2 rounded-md border border-slate-800 bg-slate-900/90 px-3 py-1.5 text-[11px] font-mono">
+              <span className="text-slate-400">
+                Listrik:{" "}
+                <strong className="text-sky-300">
+                  {formatNum(computed.electricalResult.totalApparentKva, 1)} kVA
+                </strong>
+              </span>
+              <span className="text-slate-700">|</span>
+              <span className="text-slate-400">
+                GWT:{" "}
+                <strong className="text-cyan-300">
+                  {formatNum(computed.waterResult.gwtTotalWithFireM3, 1)} m³
+                </strong>
+              </span>
+              <span className="text-slate-700">|</span>
+              <span className="text-slate-400">
+                HVAC:{" "}
+                <strong className="text-sky-300">
+                  {formatNum(computed.hvacResult.totalCoolingTr, 1)} TR
+                </strong>
+              </span>
+            </div>
+
+            <Button
+              type="button"
+              size="sm"
+              onClick={handleRunCalculation}
+              className={
+                hasPendingChanges
+                  ? "h-8 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs shadow-sm"
+                  : "h-8 bg-emerald-700/80 hover:bg-emerald-600 text-white text-xs"
+              }
+            >
+              {hasPendingChanges ? (
+                <Play className="h-3.5 w-3.5 fill-current" />
+              ) : (
+                <CheckCircle2 className="h-3.5 w-3.5" />
+              )}
+              <span>Running</span>
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => handlePrint()}
+              className="h-8 border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800 hover:text-white text-xs"
+            >
+              <Printer className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">Cetak</span>
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              onClick={handleExportPdf}
+              className="h-8 bg-sky-600 hover:bg-sky-500 text-white text-xs"
+            >
+              <FileDown className="h-3.5 w-3.5" />
+              <span>Export PDF</span>
+            </Button>
+          </div>
+        </div>
+      </header>
+
+      {/* Main Container */}
+      <main className="mx-auto w-full max-w-[1440px] flex-1 px-4 py-4 space-y-4 no-print">
+        {/* STEP 0: Global Project Configuration */}
+        <GlobalProjectPanel
+          config={draftInputs.global}
+          hasPendingChanges={hasPendingChanges}
+          onChangeConfig={handleGlobalChange}
+          onApplyTypologyPreset={handleApplyTypologyPreset}
+          onRunCalculation={handleRunCalculation}
+        />
+
+        {hasPendingChanges && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs text-amber-950 shadow-xs">
+            <span>
+              Ada perubahan parameter input yang belum dihitung. Klik tombol{" "}
+              <strong>Running</strong> untuk memperbarui seluruh hasil perhitungan MEP.
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              onClick={handleRunCalculation}
+              className="h-7 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold"
+            >
+              <Play className="h-3 w-3 fill-current" />
+              <span>Running Sekarang</span>
+            </Button>
+          </div>
+        )}
+
+        {statusBanner && (
+          <div
+            className={cn(
+              "rounded-md border px-3.5 py-2 text-xs font-medium shadow-xs",
+              statusBanner.tone === "success"
+                ? "border-emerald-300 bg-emerald-50 text-emerald-900"
+                : "border-sky-300 bg-sky-50 text-sky-900"
+            )}
+          >
+            {statusBanner.text}
+          </div>
+        )}
+
+        {/* Mobile / Tablet Horizontal Module Navigation */}
+        <div className="lg:hidden overflow-x-auto pb-1">
+          <div className="flex gap-1.5 min-w-max">
+            {NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveTab(item.id)}
+                  className={cn(
+                    "flex items-center gap-1.5 rounded-md border px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap",
+                    active
+                      ? "border-sky-600 bg-sky-600 text-white shadow-sm"
+                      : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                  )}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  <span className="font-mono text-[10px] opacity-80">{item.code}</span>
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Workspace Grid: Desktop Sidebar + Active Module */}
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 items-start">
+          {/* Desktop Sidebar Navigation */}
+          <aside className="hidden lg:block lg:col-span-3 xl:col-span-2 sticky top-16">
+            <div className="rounded-lg border border-slate-200 bg-white p-2 shadow-sm space-y-1">
+              <div className="px-2.5 py-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                Daftar Perhitungan MEP
+              </div>
+              {NAV_ITEMS.map((item) => {
+                const Icon = item.icon;
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setActiveTab(item.id)}
+                    className={cn(
+                      "w-full flex items-start gap-2.5 rounded-md px-2.5 py-1.5 text-left transition-colors",
+                      active
+                        ? "bg-slate-900 text-white shadow-xs"
+                        : "text-slate-700 hover:bg-sky-50/70 hover:text-sky-900"
+                    )}
+                  >
+                    <Icon
+                      className={cn(
+                        "h-4 w-4 shrink-0 mt-0.5",
+                        active ? "text-sky-400" : "text-slate-400"
+                      )}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-xs font-semibold truncate">{item.label}</span>
+                      </div>
+                      <div
+                        className={cn(
+                          "text-[10px] font-mono",
+                          active ? "text-sky-300" : "text-slate-400"
+                        )}
+                      >
+                        {item.code} · {item.sni}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </aside>
+
+          {/* Active Module Content */}
+          <section className="lg:col-span-9 xl:col-span-10 min-w-0">
+            {activeTab === "summary" && (
+              <ExecutiveSummary
+                global={committedInputs.global}
+                lighting={computed.lightingResult}
+                electrical={computed.electricalResult}
+                water={computed.waterResult}
+                pump={computed.pumpResult}
+                hvac={computed.hvacResult}
+                sanitation={computed.sanitationResult}
+                drainage={computed.drainageResult}
+                fire={computed.fireResult}
+                lightningProtection={computed.lightningResult}
+                lowCurrent={computed.lowCurrentResult}
+                schedule={computed.schedule}
+                onExportPdf={handleExportPdf}
+                onPrintReport={() => handlePrint()}
+                onNavigateModule={(id) => setActiveTab(id as ModuleTabId)}
+              />
+            )}
+
+            {activeTab === "building" && (
+              <ModuleL01BuildingData
+                config={draftInputs.global}
+                committedConfig={committedInputs.global}
+                onChangeConfig={handleGlobalChange}
+              />
+            )}
+
+            {(activeTab === "water" || activeTab === "tank") && (
+              <Module3WaterSupply
+                value={draftInputs.water}
+                result={computed.waterResult}
+                typology={draftInputs.global.typology}
+                syncedPopulationCount={draftInputs.global.populationCount}
+                syncedFireReserveM3={computed.fireResult.totalFireReserveM3}
+                sectionMode={activeTab === "water" ? "demand" : "tank"}
+                onChange={(water) => setDraftInputs((prev) => ({ ...prev, water }))}
+              />
+            )}
+
+            {(activeTab === "pump" || activeTab === "booster" || activeTab === "pump_head") && (
+              <Module4Pump
+                value={draftInputs.pump}
+                result={computed.pumpResult}
+                syncedFlowLpm={computed.waterResult.transferPumpFlowLpm}
+                sectionMode={
+                  activeTab === "booster"
+                    ? "booster"
+                    : activeTab === "pump_head"
+                    ? "head"
+                    : "power"
+                }
+                onChange={(pump) => setDraftInputs((prev) => ({ ...prev, pump }))}
+              />
+            )}
+
+            {activeTab === "sanitation" && (
+              <Module6Sanitation
+                value={draftInputs.sanitation}
+                result={computed.sanitationResult}
+                syncedOccupants={computed.waterInput.occupantsCount}
+                syncedWaterPerCapita={computed.waterInput.unitConsumptionLiters}
+                onChange={(sanitation) => setDraftInputs((prev) => ({ ...prev, sanitation }))}
+              />
+            )}
+
+            {activeTab === "drainage" && (
+              <Module7Drainage
+                value={draftInputs.drainage}
+                result={computed.drainageResult}
+                syncedRoofAreaM2={computed.stats.totalRoofAreaM2}
+                syncedRainfallMmHr={draftInputs.global.rainfallIntensityMmHr}
+                onChange={(drainage) => setDraftInputs((prev) => ({ ...prev, drainage }))}
+              />
+            )}
+
+            {activeTab === "hvac" && (
+              <Module5Hvac
+                value={draftInputs.hvac}
+                result={computed.hvacResult}
+                syncedLightingPerRoomW={computed.lightingPerHvacZoneW}
+                importedRooms={committedInputs.global.importedRooms}
+                onChange={(hvac) => setDraftInputs((prev) => ({ ...prev, hvac }))}
+              />
+            )}
+
+            {activeTab === "lighting" && (
+              <Module1Lighting
+                value={draftInputs.lighting}
+                result={computed.lightingResult}
+                typology={draftInputs.global.typology}
+                importedExcelFileName={draftInputs.global.importedExcelFileName}
+                onChange={(lighting) => setDraftInputs((prev) => ({ ...prev, lighting }))}
+                onImportRoomsFromExcel={handleImportRoomsFromModule}
+              />
+            )}
+
+            {activeTab === "lightning" && (
+              <ModuleL11LightningProtection
+                value={draftInputs.lightningProtection}
+                result={computed.lightningResult}
+                syncedLengthM={computed.approxLengthM}
+                syncedWidthM={computed.approxWidthM}
+                syncedHeightM={computed.stats.maxFloorCount * 4}
+                onChange={(lightningProtection) =>
+                  setDraftInputs((prev) => ({ ...prev, lightningProtection }))
+                }
+              />
+            )}
+
+            {activeTab === "electrical" && (
+              <Module2Electrical
+                value={draftInputs.electrical}
+                result={computed.electricalResult}
+                syncedLightingKw={computed.lightingResult.totalBuildingLightingKw}
+                syncedHvacKw={computed.hvacResult.estimatedCompressorElecKw}
+                syncedPumpKw={computed.pumpResult.recommendedMotorKw}
+                onChange={(electrical) => setDraftInputs((prev) => ({ ...prev, electrical }))}
+              />
+            )}
+
+            {activeTab === "fire" && (
+              <Module8Fire
+                value={draftInputs.fire}
+                result={computed.fireResult}
+                syncedAreaPerFloorM2={computed.stats.avgFloorAreaM2}
+                syncedFloorCount={computed.stats.maxFloorCount}
+                onChange={(fire) => setDraftInputs((prev) => ({ ...prev, fire }))}
+              />
+            )}
+
+            {activeTab === "low_current" && (
+              <ModuleL14LowCurrent
+                result={computed.lowCurrentResult}
+                cadCeilingHeightM={committedInputs.global.cadBimAnalysis?.metrics.ceilingHeightM}
+                cadEnabled={committedInputs.global.cadBimAnalysis?.enabled}
+              />
+            )}
+          </section>
+        </div>
+      </main>
+
+      {/* Hidden Printable Engineering Calculation Sheet for React-to-Print */}
+      <div className="hidden print:block">
+        <PrintableReportSheet
+          ref={printRef}
+          global={committedInputs.global}
+          lighting={computed.lightingResult}
+          electrical={computed.electricalResult}
+          water={computed.waterResult}
+          pump={computed.pumpResult}
+          hvac={computed.hvacResult}
+          sanitation={computed.sanitationResult}
+          drainage={computed.drainageResult}
+          fire={computed.fireResult}
+          lightningProtection={computed.lightningResult}
+          lowCurrent={computed.lowCurrentResult}
+          schedule={computed.schedule}
+        />
+      </div>
+    </div>
+  );
+}
