@@ -3,9 +3,9 @@ import { z } from "zod";
 export const buildingMassSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1, "Nama massa wajib diisi"),
-  floorAreaM2: z.coerce.number().min(20).max(500000),
+  floorAreaM2: z.coerce.number().min(0).max(500000),
   floorCount: z.coerce.number().int().min(1).max(120),
-  roofAreaM2: z.coerce.number().min(20).max(200000),
+  roofAreaM2: z.coerce.number().min(0).max(200000),
   populationCount: z.coerce.number().int().min(1).max(500000),
 });
 
@@ -37,9 +37,9 @@ export const globalConfigSchema = z.object({
   cityId: z.string().min(1),
   rainfallIntensityMmHr: z.coerce.number().min(20).max(400),
   typology: z.enum(["office", "hospital", "school", "hotel", "mall"]),
-  floorAreaM2: z.coerce.number().min(20).max(500000),
+  floorAreaM2: z.coerce.number().min(0).max(500000),
   floorCount: z.coerce.number().int().min(1).max(120),
-  roofAreaM2: z.coerce.number().min(20).max(200000),
+  roofAreaM2: z.coerce.number().min(0).max(200000),
   populationCount: z.coerce.number().int().min(1).max(500000),
   autoPopulation: z.boolean(),
   buildingMasses: z.array(buildingMassSchema).min(1),
@@ -62,6 +62,7 @@ export const lightingSchema = z.object({
   cu: z.coerce.number().min(0.2).max(0.95),
   llf: z.coerce.number().min(0.4).max(0.95),
   roomCount: z.coerce.number().int().min(1).max(1000),
+  autoSelectLampBySni: z.boolean().optional(),
   importedRooms: z.array(importedLightingRoomSchema).optional(),
 });
 

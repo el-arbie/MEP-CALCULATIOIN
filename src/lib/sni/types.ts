@@ -53,6 +53,26 @@ export interface ImportedLightingRoom {
   elevationM?: number;
 }
 
+export interface RevitExtractedMetadata {
+  formatVersion?: string;
+  build?: string;
+  appName?: string;
+  locale?: string;
+  worksharing?: string;
+  centralModelPath?: string;
+  projectName?: string;
+  projectNumber?: string;
+  buildingName?: string;
+  clientName?: string;
+  author?: string;
+  linkedFiles: string[];
+  streamCount: number;
+  partitionCount: number;
+  elemTableSizeKb: number;
+  detectedLevels: string[];
+  detectedCategories: string[];
+}
+
 export interface CadBimExtractedMetrics {
   totalAreaM2: number;
   roofAreaM2: number;
@@ -80,8 +100,10 @@ export interface CadBimAnalysisConfig {
   fileName?: string;
   fileVersionInfo?: string;
   cadUnitScale: "mm" | "cm" | "m";
-  parseStatus: "IDLE" | "PARSED_GEOMETRY" | "HEADER_MANUAL_VERIFY";
+  parseStatus: "IDLE" | "PARSED_GEOMETRY" | "PARSED_METADATA" | "HEADER_MANUAL_VERIFY";
   summaryNotes: string[];
+  previewImageDataUrl?: string;
+  revitMetadata?: RevitExtractedMetadata;
   metrics: CadBimExtractedMetrics;
 }
 
@@ -125,6 +147,7 @@ export interface LightingInput {
   cu: number;
   llf: number;
   roomCount: number;
+  autoSelectLampBySni?: boolean;
   importedRooms?: ImportedLightingRoom[];
 }
 
@@ -141,6 +164,10 @@ export interface LightingRoomResult {
   ceilingHeightM: number;
   targetLux: number;
   maxLpdLimit: number;
+  lampLabel?: string;
+  wattPerLamp?: number;
+  lumensPerLamp?: number;
+  cuUsed?: number;
   lampCountPerRoom: number;
   totalLampCount: number;
   gridSuggestion: string;
@@ -170,6 +197,7 @@ export interface LightingResult {
   lpdMarginPercent: number;
   totalRoomTypes: number;
   totalImportedRoomsQty: number;
+  selectedLampSummary?: string;
   roomResults: LightingRoomResult[];
   steps: FormulaStep[];
 }

@@ -205,13 +205,17 @@ export interface LampSpecPreset {
 }
 
 export const LAMP_SPECS: LampSpecPreset[] = [
-  { id: "led_panel_36", label: "LED Panel 60x60 36W (4.000 lm)", watt: 36, lumens: 4000, defaultCu: 0.62, defaultLlf: 0.8 },
-  { id: "led_panel_40", label: "LED Panel 60x60 40W (4.400 lm)", watt: 40, lumens: 4400, defaultCu: 0.62, defaultLlf: 0.8 },
-  { id: "led_downlight_18", label: "LED Downlight 18W (1.900 lm)", watt: 18, lumens: 1900, defaultCu: 0.58, defaultLlf: 0.8 },
-  { id: "led_downlight_12", label: "LED Downlight 12W (1.250 lm)", watt: 12, lumens: 1250, defaultCu: 0.58, defaultLlf: 0.8 },
-  { id: "led_t8_18", label: "LED Tube T8 2x18W (3.800 lm)", watt: 36, lumens: 3800, defaultCu: 0.6, defaultLlf: 0.78 },
-  { id: "led_highbay_100", label: "LED Highbay 100W (13.000 lm)", watt: 100, lumens: 13000, defaultCu: 0.65, defaultLlf: 0.75 },
+  { id: "led_panel_36", label: "LED Panel 60x60 36W (4.200 lm)", watt: 36, lumens: 4200, defaultCu: 0.62, defaultLlf: 0.8 },
+  { id: "led_panel_40", label: "LED Panel 60x60 40W (4.800 lm)", watt: 40, lumens: 4800, defaultCu: 0.62, defaultLlf: 0.8 },
+  { id: "led_panel_24", label: "LED Panel / Troffer 24W (2.750 lm)", watt: 24, lumens: 2750, defaultCu: 0.6, defaultLlf: 0.8 },
+  { id: "led_downlight_18", label: "LED Downlight 18W (2.050 lm)", watt: 18, lumens: 2050, defaultCu: 0.58, defaultLlf: 0.8 },
+  { id: "led_downlight_12", label: "LED Downlight 12W (1.380 lm)", watt: 12, lumens: 1380, defaultCu: 0.58, defaultLlf: 0.8 },
+  { id: "led_downlight_9", label: "LED Downlight 9W (1.050 lm)", watt: 9, lumens: 1050, defaultCu: 0.56, defaultLlf: 0.8 },
+  { id: "led_downlight_7", label: "LED Downlight 7W (800 lm)", watt: 7, lumens: 800, defaultCu: 0.54, defaultLlf: 0.8 },
+  { id: "led_downlight_5", label: "LED Downlight 5W (580 lm)", watt: 5, lumens: 580, defaultCu: 0.52, defaultLlf: 0.8 },
+  { id: "led_t8_18", label: "LED Tube T8 2x18W (3.900 lm)", watt: 36, lumens: 3900, defaultCu: 0.6, defaultLlf: 0.78 },
   { id: "led_cleanroom_45", label: "LED Cleanroom IP65 45W (5.400 lm)", watt: 45, lumens: 5400, defaultCu: 0.62, defaultLlf: 0.82 },
+  { id: "led_highbay_100", label: "LED Highbay 100W (13.000 lm)", watt: 100, lumens: 13000, defaultCu: 0.65, defaultLlf: 0.75 },
 ];
 
 export const PIPE_MATERIALS: Record<

@@ -144,6 +144,7 @@ export function buildDefaultsForTypology(
     cu: lamp.defaultCu,
     llf: lamp.defaultLlf,
     roomCount,
+    autoSelectLampBySni: true,
     importedRooms: [],
   };
 

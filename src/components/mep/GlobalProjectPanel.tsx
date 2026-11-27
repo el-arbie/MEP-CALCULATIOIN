@@ -148,7 +148,9 @@ export function GlobalProjectPanel({
   const [excelWarnings, setExcelWarnings] = useState<string[]>([]);
   const massFileInputsRef = useRef<Record<string, HTMLInputElement | null>>({});
   const [cadBimError, setCadBimError] = useState<string | null>(null);
+  const [isParsingCadBim, setIsParsingCadBim] = useState(false);
   const cadBimInputRef = useRef<HTMLInputElement>(null);
+  const cadScheduleInputRef = useRef<HTMLInputElement>(null);
 
   const preset = BUILDING_TYPOLOGIES[config.typology];
   const city = INDONESIAN_CITIES.find((c) => c.id === config.cityId) ?? INDONESIAN_CITIES[0];
@@ -331,17 +333,46 @@ export function GlobalProjectPanel({
     const file = e.target.files?.[0];
     if (!file) return;
     setCadBimError(null);
+    setIsParsingCadBim(true);
     try {
+      const totalMassArea =
+        config.importedRooms.length > 0
+          ? config.importedRooms.reduce((s, r) => s + r.areaM2 * r.quantity, 0)
+          : stats.totalBuildingAreaM2;
       const parsed = await parseCadBimFile(
         file,
         config.typology,
         cadBim.cadUnitScale,
-        stats.totalBuildingAreaM2,
+        totalMassArea,
         stats.maxFloorCount,
         stats.totalRoofAreaM2
       );
+      const revitFloors =
+        parsed.analysis.revitMetadata?.detectedLevels?.length &&
+        parsed.analysis.revitMetadata.detectedLevels.length >= 2
+          ? parsed.analysis.revitMetadata.detectedLevels.length
+          : undefined;
+      const nextMasses =
+        revitFloors && config.buildingMasses.length === 1
+          ? config.buildingMasses.map((m, idx) =>
+              idx === 0
+                ? {
+                    ...m,
+                    floorCount: revitFloors,
+                    populationCount: config.autoPopulation
+                      ? computeMassAutoPop(m.floorAreaM2, revitFloors)
+                      : m.populationCount,
+                  }
+                : m
+            )
+          : config.buildingMasses;
+      const baseSynced =
+        nextMasses !== config.buildingMasses
+          ? syncConfigWithMasses(nextMasses, config.autoPopulation)
+          : config;
+
       onChangeConfig({
-        ...config,
+        ...baseSynced,
         cadBimAnalysis: parsed.analysis,
         ...(parsed.extractedRooms.length > 0
           ? {
@@ -353,8 +384,73 @@ export function GlobalProjectPanel({
     } catch (err) {
       setCadBimError(err instanceof Error ? err.message : "Gagal menganalisis file DWG/Revit.");
     } finally {
+      setIsParsingCadBim(false);
       e.target.value = "";
     }
+  };
+
+  const handleCadCompanionScheduleUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setCadBimError(null);
+    setIsParsingCadBim(true);
+    try {
+      const parsed = await parseCadBimFile(
+        file,
+        config.typology,
+        cadBim.cadUnitScale,
+        stats.totalBuildingAreaM2,
+        stats.maxFloorCount,
+        stats.totalRoofAreaM2
+      );
+      if (parsed.extractedRooms.length === 0) {
+        throw new Error("Tidak ada data ruangan yang terbaca dari file schedule/model ini.");
+      }
+      onChangeConfig({
+        ...config,
+        importedRooms: parsed.extractedRooms,
+        importedExcelFileName: `${file.name} (Revit Schedule)`,
+        cadBimAnalysis: {
+          ...cadBim,
+          enabled: true,
+          applyGeometryToMass: true,
+          parseStatus: "PARSED_GEOMETRY",
+          summaryNotes: [
+            ...cadBim.summaryNotes.filter((n) => !n.includes("Untuk membaca daftar ruangan")),
+            `Schedule ruangan dari "${file.name}" digabungkan: ${parsed.extractedRooms.length} ruangan (${formatNum(parsed.analysis.metrics.totalAreaM2)} m²) terhubung ke modul Pencahayaan & HVAC.`,
+          ],
+          metrics: {
+            ...cadBim.metrics,
+            totalAreaM2: parsed.analysis.metrics.totalAreaM2,
+            roofAreaM2: parsed.analysis.metrics.roofAreaM2,
+            floorCount: parsed.analysis.metrics.floorCount,
+            detectedRoomCount: parsed.extractedRooms.length,
+            detectedLayers:
+              cadBim.metrics.detectedLayers.length > 0
+                ? cadBim.metrics.detectedLayers
+                : parsed.analysis.metrics.detectedLayers,
+          },
+        },
+      });
+    } catch (err) {
+      setCadBimError(
+        err instanceof Error ? err.message : "Gagal membaca Room Schedule Revit."
+      );
+    } finally {
+      setIsParsingCadBim(false);
+      e.target.value = "";
+    }
+  };
+
+  const handleApplyRevitProjectInfo = () => {
+    const meta = cadBim.revitMetadata;
+    if (!meta) return;
+    onChangeConfig({
+      ...config,
+      projectName: meta.projectName || meta.buildingName || config.projectName,
+      projectCode: meta.projectNumber || config.projectCode,
+      buildingTypeLabel: meta.buildingName || config.buildingTypeLabel,
+    });
   };
 
   const handleUpdateCadBim = (patch: Partial<CadBimAnalysisConfig>) => {
@@ -934,9 +1030,16 @@ export function GlobalProjectPanel({
                 <input
                   ref={cadBimInputRef}
                   type="file"
-                  accept=".dwg,.dxf,.rvt,.ifc"
+                  accept=".dwg,.dxf,.rvt,.ifc,.csv,.txt,.tsv"
                   className="hidden"
                   onChange={handleCadBimUpload}
+                />
+                <input
+                  ref={cadScheduleInputRef}
+                  type="file"
+                  accept=".csv,.txt,.tsv,.ifc,.dxf"
+                  className="hidden"
+                  onChange={handleCadCompanionScheduleUpload}
                 />
                 <div className="flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px]">
                   <Ruler className="h-3 w-3 text-indigo-600" />
@@ -961,11 +1064,12 @@ export function GlobalProjectPanel({
                   type="button"
                   variant="outline"
                   size="sm"
+                  disabled={isParsingCadBim}
                   onClick={() => cadBimInputRef.current?.click()}
                   className="h-7 text-xs border-indigo-300 bg-white text-indigo-800 hover:bg-indigo-50"
                 >
                   <Upload className="h-3.5 w-3.5" />
-                  <span>Upload DWG / Revit</span>
+                  <span>{isParsingCadBim ? "Mendekode File..." : "Upload RVT / DWG / IFC / CSV"}</span>
                 </Button>
 
                 {cadBim.fileName && (
@@ -1000,31 +1104,187 @@ export function GlobalProjectPanel({
 
             {(cadBim.fileName || cadBim.enabled) && (
               <div className="space-y-2.5 rounded-md border border-indigo-200/80 bg-white p-2.5">
-                <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
-                  {cadBim.fileName && (
-                    <Badge variant="outline" className="bg-indigo-50 text-indigo-800 border-indigo-200">
-                      File: {cadBim.fileName}
-                    </Badge>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
+                    {cadBim.fileName && (
+                      <Badge variant="outline" className="bg-indigo-50 text-indigo-800 border-indigo-200">
+                        File: {cadBim.fileName}
+                      </Badge>
+                    )}
+                    {cadBim.fileVersionInfo && (
+                      <Badge variant="outline" className="bg-slate-50 text-slate-700">
+                        {cadBim.fileVersionInfo}
+                      </Badge>
+                    )}
+                    {cadBim.parseStatus === "PARSED_GEOMETRY" ? (
+                      <Badge variant="success">
+                        Geometri &amp; Ruangan Terbaca ({cadBim.metrics.detectedRoomCount} Ruang)
+                      </Badge>
+                    ) : cadBim.parseStatus === "PARSED_METADATA" ? (
+                      <Badge
+                        variant="outline"
+                        className="bg-sky-50 text-sky-900 border-sky-300 font-semibold"
+                      >
+                        Metadata &amp; Preview Model Terdekode
+                        {cadBim.revitMetadata?.partitionCount
+                          ? ` (${cadBim.revitMetadata.partitionCount} Partisi)`
+                          : ""}
+                      </Badge>
+                    ) : (
+                      <Badge variant="warning">
+                        Parameter Geometri Terverifikasi Manual
+                      </Badge>
+                    )}
+                  </div>
+
+                  {cadBim.parseStatus === "PARSED_METADATA" && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(cadBim.revitMetadata?.projectName || cadBim.revitMetadata?.buildingName) && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={handleApplyRevitProjectInfo}
+                          className="h-6 px-2 text-[10px] border-sky-300 bg-sky-50 text-sky-900 hover:bg-sky-100"
+                        >
+                          Terapkan Info Proyek RVT
+                        </Button>
+                      )}
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={isParsingCadBim}
+                        onClick={() => cadScheduleInputRef.current?.click()}
+                        className="h-6 px-2 text-[10px] border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100"
+                      >
+                        <FileSpreadsheet className="h-3 w-3 mr-1" />
+                        Lampirkan Room Schedule (.csv / .ifc)
+                      </Button>
+                    </div>
                   )}
-                  {cadBim.fileVersionInfo && (
-                    <Badge variant="outline" className="bg-slate-50 text-slate-700">
-                      {cadBim.fileVersionInfo}
-                    </Badge>
-                  )}
-                  <Badge
-                    variant={cadBim.parseStatus === "PARSED_GEOMETRY" ? "success" : "warning"}
-                  >
-                    {cadBim.parseStatus === "PARSED_GEOMETRY"
-                      ? `Geometri Terbaca (${cadBim.metrics.detectedRoomCount} Ruang)`
-                      : "Parameter Geometri Terverifikasi Manual"}
-                  </Badge>
                 </div>
+
+                {(cadBim.previewImageDataUrl || cadBim.revitMetadata) && (
+                  <div className="flex flex-col sm:flex-row gap-3 rounded border border-sky-200/80 bg-sky-50/40 p-2.5">
+                    {cadBim.previewImageDataUrl && (
+                      <div className="shrink-0 flex flex-col items-center gap-1">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={cadBim.previewImageDataUrl}
+                          alt={`Pratinjau ${cadBim.fileName ?? "Revit Model"}`}
+                          className="h-24 w-36 rounded border border-slate-300 bg-white object-contain p-0.5 shadow-xs"
+                        />
+                        <span className="text-[9px] font-mono text-slate-500">
+                          Thumbnail Model (.rvt)
+                        </span>
+                      </div>
+                    )}
+
+                    {cadBim.revitMetadata && (
+                      <div className="flex-1 grid grid-cols-2 md:grid-cols-3 gap-x-4 gap-y-1 text-[11px]">
+                        <div>
+                          <span className="text-slate-500">Versi Revit: </span>
+                          <span className="font-mono font-semibold text-slate-800">
+                            {cadBim.revitMetadata.formatVersion || "-"} (
+                            {cadBim.revitMetadata.locale || "ENU"})
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-slate-500">Database CFBF: </span>
+                          <span className="font-mono text-slate-800">
+                            {cadBim.revitMetadata.partitionCount} partisi ·{" "}
+                            {cadBim.revitMetadata.streamCount} stream
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-slate-500">Worksharing: </span>
+                          <span className="font-mono text-slate-800">
+                            {cadBim.revitMetadata.worksharing || "Standalone"}
+                          </span>
+                        </div>
+                        {cadBim.revitMetadata.projectName && (
+                          <div>
+                            <span className="text-slate-500">Proyek RVT: </span>
+                            <span className="font-semibold text-slate-800">
+                              {cadBim.revitMetadata.projectName}
+                            </span>
+                          </div>
+                        )}
+                        {cadBim.revitMetadata.buildingName && (
+                          <div>
+                            <span className="text-slate-500">Bangunan: </span>
+                            <span className="text-slate-800">{cadBim.revitMetadata.buildingName}</span>
+                          </div>
+                        )}
+                        {cadBim.revitMetadata.author && (
+                          <div>
+                            <span className="text-slate-500">Author/User: </span>
+                            <span className="text-slate-800">{cadBim.revitMetadata.author}</span>
+                          </div>
+                        )}
+                        {cadBim.revitMetadata.detectedLevels.length > 0 && (
+                          <div className="col-span-2 md:col-span-3">
+                            <span className="text-slate-500">Level Terdeteksi: </span>
+                            <span className="font-mono text-slate-800">
+                              {cadBim.revitMetadata.detectedLevels.slice(0, 6).join(", ")}
+                            </span>
+                          </div>
+                        )}
+                        {cadBim.revitMetadata.linkedFiles.length > 0 && (
+                          <div className="col-span-2 md:col-span-3">
+                            <span className="text-slate-500">Link Model Eksternal: </span>
+                            <span className="font-mono text-slate-700">
+                              {cadBim.revitMetadata.linkedFiles.slice(0, 4).join(", ")}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {cadBim.summaryNotes.length > 0 && (
                   <div className="rounded border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-700 space-y-0.5">
                     {cadBim.summaryNotes.map((note, idx) => (
                       <div key={idx}>• {note}</div>
                     ))}
+                  </div>
+                )}
+
+                {Object.values(cadBim.metrics.fixtureCounts).some((v) => v > 0) && (
+                  <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                    <span className="font-semibold text-slate-600">Elemen MEP Terdeteksi:</span>
+                    {cadBim.metrics.fixtureCounts.lights > 0 && (
+                      <Badge variant="outline" className="bg-amber-50 text-amber-900 font-mono">
+                        Luminer: {cadBim.metrics.fixtureCounts.lights}
+                      </Badge>
+                    )}
+                    {cadBim.metrics.fixtureCounts.acUnits > 0 && (
+                      <Badge variant="outline" className="bg-cyan-50 text-cyan-900 font-mono">
+                        Unit AC/Diffuser: {cadBim.metrics.fixtureCounts.acUnits}
+                      </Badge>
+                    )}
+                    {cadBim.metrics.fixtureCounts.plumbingFixtures > 0 && (
+                      <Badge variant="outline" className="bg-sky-50 text-sky-900 font-mono">
+                        Sanitair: {cadBim.metrics.fixtureCounts.plumbingFixtures}
+                      </Badge>
+                    )}
+                    {cadBim.metrics.fixtureCounts.fireDetectors > 0 && (
+                      <Badge variant="outline" className="bg-orange-50 text-orange-900 font-mono">
+                        Detektor Api: {cadBim.metrics.fixtureCounts.fireDetectors}
+                      </Badge>
+                    )}
+                    {cadBim.metrics.fixtureCounts.sprinklers > 0 && (
+                      <Badge variant="outline" className="bg-red-50 text-red-900 font-mono">
+                        Sprinkler: {cadBim.metrics.fixtureCounts.sprinklers}
+                      </Badge>
+                    )}
+                    {cadBim.metrics.fixtureCounts.cctvCameras > 0 && (
+                      <Badge variant="outline" className="bg-slate-100 text-slate-800 font-mono">
+                        CCTV: {cadBim.metrics.fixtureCounts.cctvCameras}
+                      </Badge>
+                    )}
                   </div>
                 )}
 

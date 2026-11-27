@@ -14,6 +14,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
 import {
   Select,
   SelectContent,
@@ -106,6 +107,7 @@ export function Module1Lighting({
   const isPass = result.sniStatus === "PASS";
   const hasExcelDraft = (value.importedRooms?.length ?? 0) > 0;
   const isExcelResult = result.mode === "EXCEL_ROOMS";
+  const isAutoSni = value.autoSelectLampBySni !== false;
 
   return (
     <div className="space-y-4">
@@ -290,50 +292,86 @@ export function Module1Lighting({
               </FieldRow>
             )}
 
-            <FieldRow label="Tipe Armatur / Lampu">
-              <Select value={value.lampTypeId} onValueChange={handleLampPreset}>
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {LAMP_SPECS.map((l) => (
-                    <SelectItem key={l.id} value={l.id}>
-                      {l.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </FieldRow>
-
-            <div className="grid grid-cols-2 gap-3">
-              <FieldRow label="Daya per Lampu" unit="Watt" error={errors.wattPerLamp?.message}>
-                <Input type="number" step="1" {...register("wattPerLamp", { valueAsNumber: true })} />
-              </FieldRow>
-              <FieldRow label="Fluks Cahaya (Φ)" unit="Lumen" error={errors.lumensPerLamp?.message}>
-                <Input
-                  type="number"
-                  step="100"
-                  {...register("lumensPerLamp", { valueAsNumber: true })}
+            <div className="rounded-md border border-sky-200 bg-sky-50/70 p-2.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-semibold text-slate-900">
+                    Auto Daya &amp; Titik Lampu per Luas Ruangan (SNI)
+                  </div>
+                  <p className="text-[11px] text-slate-600">
+                    Otomatis baca luas tiap ruang, hitung CU dari Room Index (k), dan pilih watt armatur sesuai SNI 6197:2020.
+                  </p>
+                </div>
+                <Switch
+                  checked={isAutoSni}
+                  onCheckedChange={(checked) =>
+                    setValue("autoSelectLampBySni", checked, { shouldValidate: true })
+                  }
                 />
-              </FieldRow>
+              </div>
+              {isAutoSni && (
+                <div className="rounded border border-sky-200/80 bg-white px-2.5 py-1.5 text-[11px] text-sky-900 font-medium">
+                  Aktif: {result.selectedLampSummary ?? "Menyesuaikan luasan ruangan otomatis saat Running"}
+                </div>
+              )}
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <FieldRow
-                label="Koef. Penggunaan (CU)"
-                hint="Default 0.50 – 0.65"
-                error={errors.cu?.message}
-              >
-                <Input type="number" step="0.01" {...register("cu", { valueAsNumber: true })} />
-              </FieldRow>
+            {!isAutoSni ? (
+              <>
+                <FieldRow label="Tipe Armatur / Lampu">
+                  <Select value={value.lampTypeId} onValueChange={handleLampPreset}>
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {LAMP_SPECS.map((l) => (
+                        <SelectItem key={l.id} value={l.id}>
+                          {l.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </FieldRow>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <FieldRow label="Daya per Lampu" unit="Watt" error={errors.wattPerLamp?.message}>
+                    <Input type="number" step="1" {...register("wattPerLamp", { valueAsNumber: true })} />
+                  </FieldRow>
+                  <FieldRow label="Fluks Cahaya (Φ)" unit="Lumen" error={errors.lumensPerLamp?.message}>
+                    <Input
+                      type="number"
+                      step="100"
+                      {...register("lumensPerLamp", { valueAsNumber: true })}
+                    />
+                  </FieldRow>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <FieldRow
+                    label="Koef. Penggunaan (CU)"
+                    hint="Default 0.50 – 0.65"
+                    error={errors.cu?.message}
+                  >
+                    <Input type="number" step="0.01" {...register("cu", { valueAsNumber: true })} />
+                  </FieldRow>
+                  <FieldRow
+                    label="Light Loss Factor (LLF)"
+                    hint="Default 0.70 – 0.80"
+                    error={errors.llf?.message}
+                  >
+                    <Input type="number" step="0.01" {...register("llf", { valueAsNumber: true })} />
+                  </FieldRow>
+                </div>
+              </>
+            ) : (
               <FieldRow
                 label="Light Loss Factor (LLF)"
-                hint="Default 0.70 – 0.80"
+                hint="Faktor pemeliharaan SNI 03-6575-2001 (default 0.80); CU dihitung otomatis dari Room Index (k)"
                 error={errors.llf?.message}
               >
                 <Input type="number" step="0.01" {...register("llf", { valueAsNumber: true })} />
               </FieldRow>
-            </div>
+            )}
           </CardContent>
         </Card>
 
@@ -445,14 +483,15 @@ export function Module1Lighting({
                     <Table>
                       <TableHeader>
                         <TableRow className="hover:bg-slate-900">
-                          <TableHead className="w-14">Nomor</TableHead>
+                          <TableHead className="w-12">Nomor</TableHead>
                           <TableHead>Massa / Lt</TableHead>
                           <TableHead>Nama Ruangan</TableHead>
                           <TableHead className="text-right">Luas (m²)</TableHead>
-                          <TableHead className="text-right">Lux / Target SNI</TableHead>
+                          <TableHead>Armatur (SNI)</TableHead>
+                          <TableHead className="text-right">Lux / Target</TableHead>
                           <TableHead className="text-right">Titik Lampu</TableHead>
-                          <TableHead className="text-right">Daya (W)</TableHead>
-                          <TableHead className="text-right">LPD / Maks SNI</TableHead>
+                          <TableHead className="text-right">Daya Total</TableHead>
+                          <TableHead className="text-right">LPD / Maks</TableHead>
                           <TableHead>Status</TableHead>
                         </TableRow>
                       </TableHeader>
@@ -476,14 +515,22 @@ export function Module1Lighting({
                                 </span>
                               )}
                             </TableCell>
+                            <TableCell className="text-[11px] font-mono text-slate-700 whitespace-nowrap">
+                              {r.lampLabel ?? `${r.wattPerLamp ?? value.wattPerLamp}W`}
+                              {r.cuUsed !== undefined && (
+                                <span className="ml-1 text-[10px] text-slate-400">
+                                  (CU {formatNum(r.cuUsed, 2)})
+                                </span>
+                              )}
+                            </TableCell>
                             <TableCell className="text-right font-mono text-[11px] whitespace-nowrap">
                               {formatInt(r.actualLux)} / {r.targetLux} lx
                             </TableCell>
                             <TableCell className="text-right font-mono font-semibold text-[11px] text-sky-700 whitespace-nowrap">
                               {formatInt(r.totalLampCount)} titik
                             </TableCell>
-                            <TableCell className="text-right font-mono text-[11px]">
-                              {formatInt(r.totalPowerAllQtyW)}
+                            <TableCell className="text-right font-mono text-[11px] whitespace-nowrap">
+                              {formatInt(r.totalPowerAllQtyW)} W
                             </TableCell>
                             <TableCell className="text-right font-mono text-[11px] whitespace-nowrap">
                               {formatNum(r.lpdWattPerM2)} / {r.maxLpdLimit}

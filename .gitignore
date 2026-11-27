@@ -28,8 +28,9 @@ yarn-error.log*
 .env
 .env*.local
 
-# Vercel
+# Vercel & Netlify
 .vercel
+.netlify
 
 # TypeScript
 *.tsbuildinfo

@@ -2,6 +2,7 @@ import {
   BUILDING_TYPOLOGIES,
   CABLE_AMPACITY_TABLE,
   INDONESIAN_CITIES,
+  LAMP_SPECS,
   PIPE_MATERIALS,
   RAIN_DOWNSPOUT_CAPACITY,
   RAIN_HORIZONTAL_CAPACITY,
@@ -52,6 +53,132 @@ function pickStandardAtLeast(value: number, standards: number[]): number {
 // ============================================================
 // 1. ELEKTRIKAL: PENCAHAYAAN & LPD (SNI 6197:2020 & PUIL 2020)
 // ============================================================
+function computeDynamicCuFromRoomIndex(roomIndexK: number, baseCu = 0.6): number {
+  // Kurva Coefficient of Utilization (CU) berdasarkan Room Index k (SNI 03-6575-2001 / Philips Handbook, ref. 70/50/20%)
+  let curveCu: number;
+  if (roomIndexK <= 0.5) {
+    curveCu = 0.4;
+  } else if (roomIndexK <= 1.0) {
+    curveCu = 0.4 + ((roomIndexK - 0.5) / 0.5) * 0.13;
+  } else if (roomIndexK <= 2.0) {
+    curveCu = 0.53 + ((roomIndexK - 1.0) / 1.0) * 0.12;
+  } else if (roomIndexK <= 3.5) {
+    curveCu = 0.65 + ((roomIndexK - 2.0) / 1.5) * 0.07;
+  } else {
+    curveCu = 0.72;
+  }
+  const adjusted = curveCu * (baseCu / 0.6);
+  return Number(Math.min(0.74, Math.max(0.38, adjusted)).toFixed(2));
+}
+
+function shortLampLabel(label: string, watt: number): string {
+  if (label.includes("Highbay")) return `Highbay ${watt}W`;
+  if (label.includes("Cleanroom")) return `Cleanroom ${watt}W`;
+  if (label.includes("Tube T8")) return `T8 ${watt}W`;
+  if (label.includes("Panel")) return `Panel ${watt}W`;
+  if (label.includes("Downlight")) return `Downlight ${watt}W`;
+  return `LED ${watt}W`;
+}
+
+function selectOptimalLampByRoomSni(params: {
+  lengthM: number;
+  widthM: number;
+  ceilingHeightM: number;
+  workPlaneHeightM: number;
+  targetLux: number;
+  maxLpdLimit: number;
+  roomFunctionId: string;
+  llf: number;
+  quantity: number;
+}) {
+  const areaM2 = params.lengthM * params.widthM;
+  const mountingHeightM = Math.max(0.5, params.ceilingHeightM - params.workPlaneHeightM);
+  const roomIndexK =
+    areaM2 > 0 ? areaM2 / (mountingHeightM * (params.lengthM + params.widthM)) : 0;
+
+  const isUtilityOrCorridor =
+    params.roomFunctionId === "koridor" ||
+    params.roomFunctionId === "gudang" ||
+    params.roomFunctionId === "ruang_panel" ||
+    params.roomFunctionId === "toilet" ||
+    params.roomFunctionId === "taman_luar";
+
+  const candidateSpecs = LAMP_SPECS.filter((spec) => {
+    if (spec.id === "led_highbay_100") {
+      return params.ceilingHeightM >= 5.5 || areaM2 >= 250;
+    }
+    if (spec.id === "led_cleanroom_45") {
+      return params.roomFunctionId === "ruang_operasi" || params.roomFunctionId === "rawat_inap";
+    }
+    if (spec.id === "led_t8_18") {
+      return isUtilityOrCorridor || areaM2 >= 30;
+    }
+    return true;
+  });
+
+  const minPracticalPoints = areaM2 >= 50 ? 4 : areaM2 >= 16 ? 2 : 1;
+  const maxPracticalPoints = Math.max(4, Math.ceil(areaM2 / 2.2));
+
+  let bestChoice: {
+    spec: (typeof LAMP_SPECS)[number];
+    cuUsed: number;
+    calc: ReturnType<typeof computeSingleZoneLumen>;
+    score: number;
+  } | null = null;
+
+  for (const spec of candidateSpecs) {
+    const cuUsed = computeDynamicCuFromRoomIndex(roomIndexK, spec.defaultCu);
+    const calc = computeSingleZoneLumen({
+      lengthM: params.lengthM,
+      widthM: params.widthM,
+      ceilingHeightM: params.ceilingHeightM,
+      workPlaneHeightM: params.workPlaneHeightM,
+      targetLux: params.targetLux,
+      maxLpdLimit: params.maxLpdLimit,
+      wattPerLamp: spec.watt,
+      lumensPerLamp: spec.lumens,
+      cu: cuUsed,
+      llf: params.llf,
+      quantity: params.quantity,
+    });
+
+    const passesLpd = calc.lpdWattPerM2 <= params.maxLpdLimit;
+    const passesLux = calc.actualLux >= params.targetLux;
+
+    let score = 0;
+    if (!passesLpd) score += 10000 + (calc.lpdWattPerM2 - params.maxLpdLimit) * 100;
+    if (!passesLux) score += 2000 + (params.targetLux - calc.actualLux);
+    if (calc.lampCountPerRoom < minPracticalPoints) score += 450;
+    if (calc.lampCountPerRoom > maxPracticalPoints) {
+      score += 250 + (calc.lampCountPerRoom - maxPracticalPoints) * 12;
+    }
+
+    // Kesesuaian watt armatur terhadap luasan ruang SNI
+    if (areaM2 < 8 && spec.watt > 18) score += 180;
+    if (areaM2 >= 8 && areaM2 < 25 && (spec.watt < 9 || spec.watt > 24)) score += 60;
+    if (areaM2 >= 45 && spec.watt < 24) score += 120;
+
+    // Efisiensi LPD & keseimbangan iluminansi terhadap target SNI
+    score += (calc.lpdWattPerM2 / Math.max(1, params.maxLpdLimit)) * 40;
+    score += Math.abs(calc.actualLux / Math.max(1, params.targetLux) - 1.1) * 15;
+
+    if (!bestChoice || score < bestChoice.score) {
+      bestChoice = { spec, cuUsed, calc, score };
+    }
+  }
+
+  const chosen = bestChoice!;
+  return {
+    lampId: chosen.spec.id,
+    lampLabel: shortLampLabel(chosen.spec.label, chosen.spec.watt),
+    lampFullLabel: chosen.spec.label,
+    wattPerLamp: chosen.spec.watt,
+    lumensPerLamp: chosen.spec.lumens,
+    cuUsed: chosen.cuUsed,
+    calc: chosen.calc,
+  };
+}
+
 function computeSingleZoneLumen(params: {
   lengthM: number;
   widthM: number;
@@ -103,6 +230,7 @@ function computeSingleZoneLumen(params: {
 }
 
 export function calculateLighting(input: LightingInput): LightingResult {
+  const autoMode = input.autoSelectLampBySni !== false;
   const importedRooms = input.importedRooms ?? [];
   if (importedRooms.length > 0) {
     const roomResults: LightingRoomResult[] = importedRooms.map((room) => {
@@ -110,6 +238,46 @@ export function calculateLighting(input: LightingInput): LightingResult {
         room.lengthM && room.lengthM > 0 ? room.lengthM : Math.sqrt(room.areaM2 * 1.25);
       const widthM =
         room.widthM && room.widthM > 0 ? room.widthM : room.areaM2 / Math.max(0.5, lengthM);
+
+      if (autoMode) {
+        const autoPick = selectOptimalLampByRoomSni({
+          lengthM,
+          widthM,
+          ceilingHeightM: room.ceilingHeightM,
+          workPlaneHeightM: input.workPlaneHeightM,
+          targetLux: room.targetLux,
+          maxLpdLimit: room.maxLpdLimit,
+          roomFunctionId: room.roomFunctionId,
+          llf: input.llf,
+          quantity: room.quantity,
+        });
+        return {
+          id: room.id,
+          roomNumber: room.roomNumber,
+          massName: room.massName,
+          floorLabel: room.floorLabel,
+          roomName: room.roomName,
+          roomFunctionId: room.roomFunctionId,
+          areaM2: room.areaM2,
+          quantity: room.quantity,
+          totalAreaM2: Number((room.areaM2 * room.quantity).toFixed(2)),
+          ceilingHeightM: room.ceilingHeightM,
+          targetLux: room.targetLux,
+          maxLpdLimit: room.maxLpdLimit,
+          lampLabel: autoPick.lampLabel,
+          wattPerLamp: autoPick.wattPerLamp,
+          lumensPerLamp: autoPick.lumensPerLamp,
+          cuUsed: autoPick.cuUsed,
+          lampCountPerRoom: autoPick.calc.lampCountPerRoom,
+          totalLampCount: autoPick.calc.totalLampCount,
+          gridSuggestion: autoPick.calc.gridSuggestion,
+          totalPowerPerRoomW: autoPick.calc.totalPowerPerRoomW,
+          totalPowerAllQtyW: autoPick.calc.totalPowerAllQtyW,
+          actualLux: autoPick.calc.actualLux,
+          lpdWattPerM2: autoPick.calc.lpdWattPerM2,
+          sniStatus: autoPick.calc.sniStatus,
+        };
+      }
 
       const calc = computeSingleZoneLumen({
         lengthM,
@@ -138,6 +306,10 @@ export function calculateLighting(input: LightingInput): LightingResult {
         ceilingHeightM: room.ceilingHeightM,
         targetLux: room.targetLux,
         maxLpdLimit: room.maxLpdLimit,
+        lampLabel: `${input.wattPerLamp}W`,
+        wattPerLamp: input.wattPerLamp,
+        lumensPerLamp: input.lumensPerLamp,
+        cuUsed: input.cu,
         lampCountPerRoom: calc.lampCountPerRoom,
         totalLampCount: calc.totalLampCount,
         gridSuggestion: calc.gridSuggestion,
@@ -178,6 +350,13 @@ export function calculateLighting(input: LightingInput): LightingResult {
     const avgLampPerRoom =
       totalImportedRoomsQty > 0 ? Math.round(totalLampCount / totalImportedRoomsQty) : 0;
 
+    const distinctWatts = Array.from(
+      new Set(roomResults.map((r) => r.wattPerLamp ?? input.wattPerLamp))
+    ).sort((a, b) => a - b);
+    const selectedLampSummary = autoMode
+      ? `Auto SNI (${distinctWatts.map((w) => `${w}W`).join(", ")})`
+      : `Manual ${input.wattPerLamp}W (${formatInt(input.lumensPerLamp)} lm)`;
+
     const steps: FormulaStep[] = [
       {
         label: "Rekapitulasi Data Ruangan dari Import Excel",
@@ -187,11 +366,17 @@ export function calculateLighting(input: LightingInput): LightingResult {
         reference: "SNI 6197:2020 Tabel 1 & SNI 03-6575-2001",
       },
       {
-        label: "Total Kebutuhan Titik Lampu Seluruh Ruangan",
-        formula: "N_total = Σ [ ⌈(E_i × A_i) / (Φ × CU × LLF)⌉ × Qty_i ]",
-        substitution: `Lampu ${input.wattPerLamp}W (${formatInt(input.lumensPerLamp)} lm), CU=${input.cu}, LLF=${input.llf}`,
+        label: autoMode
+          ? "Pemilihan Daya Lampu, Room Index (k) & CU Otomatis per Luasan"
+          : "Total Kebutuhan Titik Lampu Seluruh Ruangan",
+        formula: autoMode
+          ? "k_i = A_i / [h(L_i+W_i)] → CU_i(k_i) ; N_i = ⌈(E_i × A_i) / (Φ_opt,i × CU_i × LLF)⌉"
+          : "N_total = Σ [ ⌈(E_i × A_i) / (Φ × CU × LLF)⌉ × Qty_i ]",
+        substitution: autoMode
+          ? `Mode Auto SNI membaca luasan tiap ruang (LLF=${input.llf}) → rentang daya terpilih: ${distinctWatts.map((w) => `${w}W`).join(", ")}`
+          : `Lampu ${input.wattPerLamp}W (${formatInt(input.lumensPerLamp)} lm), CU=${input.cu}, LLF=${input.llf}`,
         result: `Total ${formatInt(totalLampCount)} titik lampu (${formatNum(totalBuildingLightingKw)} kW)`,
-        reference: "SNI 03-6575-2001 & Metode Lumen (Philips / DIALux Handbook)",
+        reference: "SNI 03-6575-2001 Tabel CU & Metode Lumen (Philips / DIALux Handbook)",
       },
       {
         label: "Audit Lighting Power Density (LPD) Rata-rata Tertimbang",
@@ -210,7 +395,7 @@ export function calculateLighting(input: LightingInput): LightingResult {
       rawLampCount: totalLampCount,
       lampCountPerRoom: avgLampPerRoom,
       totalLampCount,
-      gridSuggestion: `${roomResults.length} zona terpetakan dari Excel`,
+      gridSuggestion: `${roomResults.length} zona terpetakan (${selectedLampSummary})`,
       totalPowerPerRoomW: avgPowerPerRoomW,
       totalBuildingLightingW,
       totalBuildingLightingKw,
@@ -221,24 +406,50 @@ export function calculateLighting(input: LightingInput): LightingResult {
       lpdMarginPercent,
       totalRoomTypes: roomResults.length,
       totalImportedRoomsQty,
+      selectedLampSummary,
       roomResults,
       steps,
     };
   }
 
-  const single = computeSingleZoneLumen({
-    lengthM: input.lengthM,
-    widthM: input.widthM,
-    ceilingHeightM: input.ceilingHeightM,
-    workPlaneHeightM: input.workPlaneHeightM,
-    targetLux: input.targetLux,
-    maxLpdLimit: input.maxLpdLimit,
-    wattPerLamp: input.wattPerLamp,
-    lumensPerLamp: input.lumensPerLamp,
-    cu: input.cu,
-    llf: input.llf,
-    quantity: input.roomCount,
-  });
+  let effectiveWatt = input.wattPerLamp;
+  let effectiveLumens = input.lumensPerLamp;
+  let effectiveCu = input.cu;
+  let selectedLampSummary = `Manual ${input.wattPerLamp}W (${formatInt(input.lumensPerLamp)} lm)`;
+  let single: ReturnType<typeof computeSingleZoneLumen>;
+
+  if (autoMode) {
+    const autoPick = selectOptimalLampByRoomSni({
+      lengthM: input.lengthM,
+      widthM: input.widthM,
+      ceilingHeightM: input.ceilingHeightM,
+      workPlaneHeightM: input.workPlaneHeightM,
+      targetLux: input.targetLux,
+      maxLpdLimit: input.maxLpdLimit,
+      roomFunctionId: input.roomFunctionId,
+      llf: input.llf,
+      quantity: input.roomCount,
+    });
+    effectiveWatt = autoPick.wattPerLamp;
+    effectiveLumens = autoPick.lumensPerLamp;
+    effectiveCu = autoPick.cuUsed;
+    selectedLampSummary = `Auto SNI: ${autoPick.lampFullLabel} (CU ${autoPick.cuUsed})`;
+    single = autoPick.calc;
+  } else {
+    single = computeSingleZoneLumen({
+      lengthM: input.lengthM,
+      widthM: input.widthM,
+      ceilingHeightM: input.ceilingHeightM,
+      workPlaneHeightM: input.workPlaneHeightM,
+      targetLux: input.targetLux,
+      maxLpdLimit: input.maxLpdLimit,
+      wattPerLamp: effectiveWatt,
+      lumensPerLamp: effectiveLumens,
+      cu: effectiveCu,
+      llf: input.llf,
+      quantity: input.roomCount,
+    });
+  }
 
   const gridSuggestion = single.gridSuggestion.replace("titik)", "titik simetris)");
   const lpdMarginPercent =
@@ -255,23 +466,23 @@ export function calculateLighting(input: LightingInput): LightingResult {
       reference: "SNI 6197:2020 Ps. 5 & SNI 03-6575-2001",
     },
     {
-      label: "Indeks Ruang / Room Index (k)",
+      label: "Indeks Ruang (k) & Faktor Utilisasi (CU)",
       formula: "k = (L × W) / [h × (L + W)]",
       substitution: `k = (${input.lengthM} × ${input.widthM}) / [${formatNum(single.mountingHeightM)} × (${input.lengthM} + ${input.widthM})]`,
-      result: `k = ${formatNum(single.roomIndexK, 2)}`,
-      reference: "Philips Lighting Handbook / Metode Lumen (IESNA)",
+      result: `k = ${formatNum(single.roomIndexK, 2)} → CU = ${effectiveCu} (${selectedLampSummary})`,
+      reference: "SNI 03-6575-2001 & Philips Lighting Handbook (IESNA)",
     },
     {
       label: "Jumlah Titik Lampu (N)",
       formula: "N = (E × A) / (Φ × CU × LLF)",
-      substitution: `N = (${input.targetLux} × ${formatNum(single.areaM2)}) / (${input.lumensPerLamp} × ${input.cu} × ${input.llf}) = ${formatNum(single.rawLampCount, 2)}`,
+      substitution: `N = (${input.targetLux} × ${formatNum(single.areaM2)}) / (${effectiveLumens} × ${effectiveCu} × ${input.llf}) = ${formatNum(single.rawLampCount, 2)}`,
       result: `${single.lampCountPerRoom} unit/ruang (Total ${single.totalLampCount} unit untuk ${input.roomCount} ruang)`,
       reference: "SNI 03-6575-2001 Tabel 4.12 & Standard Handbook (DIALux)",
     },
     {
       label: "Iluminansi Aktual & Lighting Power Density (LPD)",
       formula: "LPD = (N × Wlampu) / A",
-      substitution: `LPD = (${single.lampCountPerRoom} × ${input.wattPerLamp} W) / ${formatNum(single.areaM2)} m²`,
+      substitution: `LPD = (${single.lampCountPerRoom} × ${effectiveWatt} W) / ${formatNum(single.areaM2)} m²`,
       result: `${formatNum(single.lpdWattPerM2)} W/m² (Batas Maks SNI: ${input.maxLpdLimit} W/m² → ${single.sniStatus})`,
       reference: "SNI 6197:2020 Tabel LPD Maksimum",
     },
@@ -296,6 +507,7 @@ export function calculateLighting(input: LightingInput): LightingResult {
     lpdMarginPercent,
     totalRoomTypes: 1,
     totalImportedRoomsQty: input.roomCount,
+    selectedLampSummary,
     roomResults: [],
     steps,
   };
