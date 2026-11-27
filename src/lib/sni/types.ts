@@ -3,7 +3,8 @@ export type BuildingTypologyId =
   | "hospital"
   | "school"
   | "hotel"
-  | "mall";
+  | "mall"
+  | "residential";
 
 export type FireHazardClass = "RINGAN" | "SEDANG";
 

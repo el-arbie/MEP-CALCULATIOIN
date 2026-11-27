@@ -36,7 +36,7 @@ export const globalConfigSchema = z.object({
   engineerName: z.string().min(2, "Nama engineer wajib diisi"),
   cityId: z.string().min(1),
   rainfallIntensityMmHr: z.coerce.number().min(20).max(400),
-  typology: z.enum(["office", "hospital", "school", "hotel", "mall"]),
+  typology: z.enum(["office", "hospital", "school", "hotel", "mall", "residential"]),
   floorAreaM2: z.coerce.number().min(0).max(500000),
   floorCount: z.coerce.number().int().min(1).max(120),
   roofAreaM2: z.coerce.number().min(0).max(200000),

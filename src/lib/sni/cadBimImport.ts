@@ -62,6 +62,13 @@ export function createDefaultCadBimAnalysis(
 
 function matchRoomFunctionId(label: string, fallbackId: string): string {
   const text = label.toLowerCase();
+  if (text.includes("tamu") || text.includes("keluarga") || text.includes("living") || text.includes("family"))
+    return "ruang_tamu_keluarga";
+  if (text.includes("dapur") || text.includes("kitchen") || text.includes("makan") || text.includes("dining"))
+    return "dapur_rumah";
+  if (text.includes("garasi") || text.includes("carport") || text.includes("teras"))
+    return "garasi_carport";
+  if (text.includes("kamar tidur") || text.includes("tidur")) return "kamar_tidur_rumah";
   if (text.includes("lobby") || text.includes("resepsionis") || text.includes("lobi")) return "lobby";
   if (text.includes("meeting") || text.includes("rapat") || text.includes("sidang")) return "ruang_rapat";
   if (text.includes("server") || text.includes("panel") || text.includes("it")) return "ruang_panel";
@@ -71,13 +78,13 @@ function matchRoomFunctionId(label: string, fallbackId: string): string {
     return "koridor";
   if (text.includes("gudang") || text.includes("arsip") || text.includes("khasanah") || text.includes("storage"))
     return "gudang";
-  if (text.includes("musholla") || text.includes("ibadah")) return "lobby";
+  if (text.includes("musholla") || text.includes("ibadah")) return "multifungsi";
   if (text.includes("icu") || text.includes("igd") || text.includes("operasi")) return "ruang_operasi";
-  if (text.includes("rawat") || text.includes("ward")) return "kamar_rawat";
+  if (text.includes("rawat") || text.includes("ward")) return "rawat_inap";
   if (text.includes("kelas") || text.includes("kuliah") || text.includes("class")) return "ruang_kelas";
-  if (text.includes("parkir") || text.includes("basement") || text.includes("parking")) return "parkir";
+  if (text.includes("parkir") || text.includes("basement") || text.includes("parking")) return "garasi_carport";
   if (text.includes("kantor") || text.includes("office") || text.includes("kerja") || text.includes("staf"))
-    return "kantor_umum";
+    return "ruang_kerja";
   return fallbackId;
 }
 

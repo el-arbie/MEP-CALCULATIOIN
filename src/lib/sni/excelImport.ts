@@ -46,6 +46,10 @@ export function matchRoomFunctionPreset(
     { keywords: ["rapat", "meeting", "konferensi", "sidang", "klarifikasi"], presetId: "ruang_rapat" },
     { keywords: ["server", "noc", "data center", "komputer"], presetId: "ruang_server" },
     { keywords: ["kelas", "kuliah", "belajar", "lab"], presetId: "ruang_kelas" },
+    { keywords: ["kamar tidur", "tidur utama", "tidur anak", "kamar utama"], presetId: "kamar_tidur_rumah" },
+    { keywords: ["ruang tamu", "ruang keluarga", "living room", "family room"], presetId: "ruang_tamu_keluarga" },
+    { keywords: ["dapur", "kitchen", "ruang makan", "dining"], presetId: "dapur_rumah" },
+    { keywords: ["garasi", "carport", "teras", "porch"], presetId: "garasi_carport" },
     { keywords: ["kamar", "hotel", "apartemen", "tidur", "suite"], presetId: "kamar_hotel" },
     { keywords: ["retail", "toko", "mall", "komersial", "tenant", "supermarket"], presetId: "area_retail" },
     {
@@ -485,6 +489,15 @@ export function downloadRoomExcelTemplate(typology: BuildingTypologyId, targetMa
           [5, "TOILET", 12],
           [6, "RG. PANEL", 8],
         ]
+      : typology === "residential"
+      ? [
+          [1, "TERAS DEPAN & CARPORT", 24],
+          [2, "RUANG TAMU", 18],
+          [3, "RUANG KELUARGA & MAKAN", 32],
+          [4, "DAPUR & PANTRY", 14],
+          [5, "KAMAR TIDUR UTAMA", 20],
+          [6, "KM / WC LANTAI 1", 6],
+        ]
       : [
           [1, "SELASAR", 21],
           [2, "SATPOL", 2],
@@ -507,6 +520,14 @@ export function downloadRoomExcelTemplate(typology: BuildingTypologyId, targetMa
           [9, "RG. JAGA PERAWAT", 24],
           [10, "SELASAR", 42],
           [11, "TOILET", 10],
+        ]
+      : typology === "residential"
+      ? [
+          [7, "KAMAR TIDUR ANAK 1", 16],
+          [8, "KAMAR TIDUR ANAK 2", 16],
+          [9, "RUANG DUDUK LANTAI 2", 20],
+          [10, "KM / WC LANTAI 2", 6],
+          [11, "AREA JEMUR & LAUNDRY", 10],
         ]
       : [
           [12, "SELASAR", 45],

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useReactToPrint } from "react-to-print";
 import {
   Activity,
@@ -14,6 +14,7 @@ import {
   FileDown,
   Flame,
   Gauge,
+  History,
   LayoutDashboard,
   Lightbulb,
   Play,
@@ -45,6 +46,15 @@ import {
   type AllModuleInputs,
 } from "@/lib/sni/defaults";
 import { exportEngineeringReportPdf } from "@/lib/sni/exportPdf";
+import {
+  clearAllHistoryEntries,
+  deleteHistoryEntry,
+  loadActiveSession,
+  loadHistoryEntries,
+  saveActiveSession,
+  saveHistoryEntry,
+  type CalculationHistoryEntry,
+} from "@/lib/sni/historyStorage";
 import { BUILDING_TYPOLOGIES, INDONESIAN_CITIES } from "@/lib/sni/presets";
 import type {
   BuildingTypologyId,
@@ -54,6 +64,7 @@ import type {
 import { cn, formatNum } from "@/lib/utils";
 import { ExecutiveSummary } from "./ExecutiveSummary";
 import { GlobalProjectPanel } from "./GlobalProjectPanel";
+import { HistoryPanel } from "./HistoryPanel";
 import { Module1Lighting } from "./Module1Lighting";
 import { Module2Electrical } from "./Module2Electrical";
 import { Module3WaterSupply } from "./Module3WaterSupply";
@@ -82,7 +93,8 @@ type ModuleTabId =
   | "lightning"
   | "electrical"
   | "fire"
-  | "low_current";
+  | "low_current"
+  | "history";
 
 const NAV_ITEMS: {
   id: ModuleTabId;
@@ -92,6 +104,7 @@ const NAV_ITEMS: {
   icon: typeof LayoutDashboard;
 }[] = [
   { id: "summary", code: "00", label: "Ringkasan & Pengesahan", sni: "Daftar L-01..L-14", icon: LayoutDashboard },
+  { id: "history", code: "HS", label: "Histori Perhitungan", sni: "Auto-Save Lokal", icon: History },
   { id: "building", code: "L-01", label: "Data Bangunan", sni: "Massa, Excel & CAD", icon: Building2 },
   { id: "water", code: "L-02", label: "Air Bersih", sni: "SNI 03-7065-2005", icon: Droplets },
   { id: "tank", code: "L-03", label: "GWT & Roof Tank", sni: "SNI 8153:2015", icon: Container },
@@ -352,6 +365,192 @@ function synchronizeInputsForRun(
   };
 }
 
+function computeAllModulesFromInputs(committedInputs: AllModuleInputs) {
+  const stats = summarizeBuildingMasses(committedInputs.global.buildingMasses);
+  const lightingResult = calculateLighting(committedInputs.lighting);
+
+  const fireInput = committedInputs.fire.syncFromGlobal
+    ? {
+        ...committedInputs.fire,
+        buildingMasses: committedInputs.global.buildingMasses,
+        areaPerFloorM2: stats.avgFloorAreaM2,
+        floorCount: stats.maxFloorCount,
+      }
+    : committedInputs.fire;
+  const fireResult = calculateFireProtection(fireInput);
+
+  const waterInput = {
+    ...committedInputs.water,
+    occupantsCount: committedInputs.water.syncPopulationFromGlobal
+      ? committedInputs.global.populationCount
+      : committedInputs.water.occupantsCount,
+    fireReserveM3: fireResult.totalFireReserveM3,
+  };
+  const waterResult = calculateWaterSupply(waterInput);
+
+  const pumpInput = committedInputs.pump.syncFlowFromMod3
+    ? {
+        ...committedInputs.pump,
+        flowRateLpm: waterResult.transferPumpFlowLpm,
+      }
+    : committedInputs.pump;
+  const pumpResult = calculatePump(pumpInput);
+
+  const lightingPerHvacZoneW = Math.round(
+    lightingResult.totalBuildingLightingW / Math.max(1, committedInputs.hvac.zoneCount)
+  );
+  const activePreset = BUILDING_TYPOLOGIES[committedInputs.global.typology];
+  const hvacInput = {
+    ...(committedInputs.hvac.syncLightingFromMod1
+      ? {
+          ...committedInputs.hvac,
+          lightingPowerW: lightingPerHvacZoneW,
+        }
+      : committedInputs.hvac),
+    importedRooms: committedInputs.global.importedRooms,
+    roomLightingResults: lightingResult.roomResults,
+    occupantDensityM2PerPerson: activePreset.occupantDensityM2PerPerson,
+    socketLoadWPerM2: activePreset.socketLoadWPerM2,
+  };
+  const hvacResult = calculateHvac(hvacInput);
+
+  const electricalInput = {
+    ...committedInputs.electrical,
+    lightingLoadKw: committedInputs.electrical.syncLightingFromMod1
+      ? Number(lightingResult.totalBuildingLightingKw.toFixed(2))
+      : committedInputs.electrical.lightingLoadKw,
+    hvacLoadKw: committedInputs.electrical.syncHvacFromMod5
+      ? Number(hvacResult.estimatedCompressorElecKw.toFixed(2))
+      : committedInputs.electrical.hvacLoadKw,
+    pumpLoadKw: committedInputs.electrical.syncPumpFromMod4
+      ? Number(pumpResult.recommendedMotorKw.toFixed(2))
+      : committedInputs.electrical.pumpLoadKw,
+  };
+  const cadBim = committedInputs.global.cadBimAnalysis;
+  const electricalResult = calculateElectrical(
+    electricalInput,
+    committedInputs.global.typology,
+    cadBim?.enabled ? cadBim.metrics.maxFeederLengthM : 45
+  );
+
+  const sanitationInput = committedInputs.sanitation.syncFromWaterMod
+    ? {
+        ...committedInputs.sanitation,
+        occupantsCount: waterInput.occupantsCount,
+        cleanWaterPerCapitaL: waterInput.unitConsumptionLiters,
+      }
+    : committedInputs.sanitation;
+  const sanitationResult = calculateSanitation(sanitationInput);
+
+  const drainageInput = committedInputs.drainage.syncFromGlobal
+    ? {
+        ...committedInputs.drainage,
+        catchmentAreaM2: stats.totalRoofAreaM2,
+        rainfallIntensityMmHr: committedInputs.global.rainfallIntensityMmHr,
+      }
+    : committedInputs.drainage;
+  const drainageResult = calculateDrainage(drainageInput);
+
+  const primaryArea =
+    committedInputs.global.buildingMasses[0]?.floorAreaM2 ?? stats.avgFloorAreaM2;
+  const approxLengthM = Math.max(10, Math.round(Math.sqrt(primaryArea * 1.6)));
+  const approxWidthM = Math.max(8, Math.round(primaryArea / approxLengthM));
+  const lightningInput = committedInputs.lightningProtection.syncFromGlobal
+    ? {
+        ...committedInputs.lightningProtection,
+        buildingLengthM: approxLengthM,
+        buildingWidthM: approxWidthM,
+        buildingHeightM: cadBim?.enabled ? cadBim.metrics.buildingHeightM : stats.maxFloorCount * 4,
+      }
+    : committedInputs.lightningProtection;
+  const lightningResult = calculateLightningProtection(lightningInput);
+
+  const lowCurrentResult = calculateLowCurrent({
+    totalAreaM2: stats.totalBuildingAreaM2,
+    floorCount: stats.maxFloorCount,
+    populationCount: committedInputs.global.populationCount,
+    ceilingHeightM: cadBim?.enabled
+      ? cadBim.metrics.ceilingHeightM
+      : committedInputs.lighting.ceilingHeightM,
+    cadBimDetectorOverride: cadBim?.enabled ? cadBim.metrics.fixtureCounts.fireDetectors : undefined,
+    cadBimCctvOverride: cadBim?.enabled ? cadBim.metrics.fixtureCounts.cctvCameras : undefined,
+  });
+
+  const schedule = buildEquipmentSchedule({
+    global: committedInputs.global,
+    lighting: lightingResult,
+    electrical: electricalResult,
+    water: waterResult,
+    pump: pumpResult,
+    hvac: hvacResult,
+    sanitation: sanitationResult,
+    drainage: drainageResult,
+    fire: fireResult,
+    lightningProtection: lightningResult,
+    lowCurrent: lowCurrentResult,
+  });
+
+  return {
+    stats,
+    approxLengthM,
+    approxWidthM,
+    lightingPerHvacZoneW,
+    lightingResult,
+    electricalInput,
+    electricalResult,
+    waterInput,
+    waterResult,
+    pumpInput,
+    pumpResult,
+    hvacInput,
+    hvacResult,
+    sanitationInput,
+    sanitationResult,
+    drainageInput,
+    drainageResult,
+    fireInput,
+    fireResult,
+    lightningInput,
+    lightningResult,
+    lowCurrentResult,
+    schedule,
+  };
+}
+
+function buildHistoryEntryFromInputs(inputs: AllModuleInputs): CalculationHistoryEntry {
+  const res = computeAllModulesFromInputs(inputs);
+  const g = inputs.global;
+  const importedQty = g.importedRooms.reduce((sum, r) => sum + (r.quantity || 1), 0);
+
+  return {
+    id: `hist-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    savedAtIso: new Date().toISOString(),
+    projectName: g.projectName,
+    projectCode: g.projectCode,
+    projectLocation: g.projectLocation,
+    typology: g.typology,
+    buildingTypeLabel: g.buildingTypeLabel,
+    massCount: res.stats.massCount,
+    totalAreaM2: res.stats.totalBuildingAreaM2,
+    populationCount: g.populationCount,
+    importedRoomCount: importedQty,
+    importedFileLabel: g.importedExcelFileName,
+    cadFileName: g.cadBimAnalysis?.fileName,
+    kpis: {
+      lightingKw: Number(res.lightingResult.totalBuildingLightingKw.toFixed(2)),
+      electricalKva: Number(res.electricalResult.totalApparentKva.toFixed(1)),
+      trafoKva: res.electricalResult.recommendedTrafoKva,
+      gensetKva: res.electricalResult.recommendedGensetKva,
+      gwtM3: Number(res.waterResult.gwtTotalWithFireM3.toFixed(1)),
+      roofTankM3: Number(res.waterResult.roofTankVeM3.toFixed(1)),
+      hvacTr: Number(res.hvacResult.totalCoolingTr.toFixed(1)),
+      stpM3: Number(res.sanitationResult.totalTankVolumeM3.toFixed(1)),
+      hydrantPumpLpm: res.fireResult.hydrantFlowLpm,
+    },
+    inputs,
+  };
+}
+
 export function MepCalcApp() {
   const [activeTab, setActiveTab] = useState<ModuleTabId>("summary");
   const [initialSynced] = useState<AllModuleInputs>(() =>
@@ -359,10 +558,85 @@ export function MepCalcApp() {
   );
   const [draftInputs, setDraftInputs] = useState<AllModuleInputs>(initialSynced);
   const [committedInputs, setCommittedInputs] = useState<AllModuleInputs>(initialSynced);
+  const [historyEntries, setHistoryEntries] = useState<CalculationHistoryEntry[]>([]);
+  const hasHydratedStorageRef = useRef(false);
   const [statusBanner, setStatusBanner] = useState<{
     text: string;
     tone: "info" | "success";
   } | null>(null);
+
+  // Restore saved session & history list from IndexedDB / localStorage on mount
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      const [loadedHistory, loadedSession] = await Promise.all([
+        loadHistoryEntries(),
+        loadActiveSession(),
+      ]);
+      if (!active) return;
+
+      setHistoryEntries(loadedHistory);
+
+      if (loadedSession) {
+        const restoredDraft: AllModuleInputs = {
+          ...loadedSession.draftInputs,
+          global: {
+            ...loadedSession.draftInputs.global,
+            engineerName: PATENTED_MEP_CONSULTANT,
+          },
+        };
+        const restoredCommitted: AllModuleInputs = {
+          ...loadedSession.committedInputs,
+          global: {
+            ...loadedSession.committedInputs.global,
+            engineerName: PATENTED_MEP_CONSULTANT,
+          },
+        };
+        setDraftInputs(restoredDraft);
+        setCommittedInputs(restoredCommitted);
+
+        if (
+          loadedSession.activeTab &&
+          NAV_ITEMS.some((item) => item.id === loadedSession.activeTab)
+        ) {
+          setActiveTab(loadedSession.activeTab as ModuleTabId);
+        }
+
+        const roomQty = restoredCommitted.global.importedRooms.reduce(
+          (s, r) => s + (r.quantity || 1),
+          0
+        );
+        const cadName = restoredCommitted.global.cadBimAnalysis?.fileName;
+        if (roomQty > 0 || cadName || loadedHistory.length > 0) {
+          setStatusBanner({
+            text: `Sesi kerja terakhir "${restoredCommitted.global.projectName}" dipulihkan otomatis${
+              roomQty > 0 ? ` (${roomQty.toLocaleString("id-ID")} ruang tersimpan)` : ""
+            }${cadName ? ` · CAD/BIM: ${cadName}` : ""}.`,
+            tone: "info",
+          });
+        }
+      }
+
+      hasHydratedStorageRef.current = true;
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Auto-save active workspace session whenever inputs or active tab change
+  useEffect(() => {
+    if (!hasHydratedStorageRef.current) return;
+    const timer = window.setTimeout(() => {
+      void saveActiveSession({
+        updatedAtIso: new Date().toISOString(),
+        activeTab,
+        draftInputs,
+        committedInputs,
+      });
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [activeTab, draftInputs, committedInputs]);
 
   const hasPendingChanges = useMemo(
     () => JSON.stringify(draftInputs) !== JSON.stringify(committedInputs),
@@ -448,169 +722,93 @@ export function MepCalcApp() {
     setDraftInputs(syncedInputs);
     setCommittedInputs(syncedInputs);
 
+    const entry = buildHistoryEntryFromInputs(syncedInputs);
+    void saveHistoryEntry(entry).then((nextList) => setHistoryEntries(nextList));
+
     const nowTime = new Date().toLocaleTimeString("id-ID", {
       hour: "2-digit",
       minute: "2-digit",
       second: "2-digit",
     });
     setStatusBanner({
-      text: `Running selesai pada ${nowTime} — Seluruh lampiran L-01 s/d L-13 & ringkasan eksekutif telah diperbarui (${stats.massCount} massa, ${stats.totalBuildingAreaM2.toLocaleString("id-ID")} m², ${syncedInputs.global.populationCount.toLocaleString("id-ID")} populasi).`,
+      text: `Running selesai pada ${nowTime} & tersimpan otomatis ke Histori — Seluruh lampiran L-01 s/d L-14 & ringkasan eksekutif telah diperbarui (${stats.massCount} massa, ${stats.totalBuildingAreaM2.toLocaleString("id-ID")} m², ${syncedInputs.global.populationCount.toLocaleString("id-ID")} populasi).`,
       tone: "success",
     });
   }, [draftInputs, committedInputs]);
 
+  const handleSaveHistorySnapshot = useCallback(() => {
+    const syncedInputs = synchronizeInputsForRun(draftInputs, committedInputs.global);
+    setDraftInputs(syncedInputs);
+    setCommittedInputs(syncedInputs);
+    const entry = buildHistoryEntryFromInputs(syncedInputs);
+    void saveHistoryEntry(entry).then((nextList) => setHistoryEntries(nextList));
+    setStatusBanner({
+      text: `Snapshot "${entry.projectName}" (${entry.totalAreaM2.toLocaleString("id-ID")} m²) disimpan ke Histori Lokal.`,
+      tone: "success",
+    });
+  }, [draftInputs, committedInputs]);
+
+  const handleLoadHistoryEntry = useCallback((entry: CalculationHistoryEntry) => {
+    const restored: AllModuleInputs = {
+      ...entry.inputs,
+      global: {
+        ...entry.inputs.global,
+        engineerName: PATENTED_MEP_CONSULTANT,
+      },
+    };
+    setDraftInputs(restored);
+    setCommittedInputs(restored);
+    setActiveTab("summary");
+    setStatusBanner({
+      text: `Histori "${entry.projectName}" dimuat penuh (${entry.totalAreaM2.toLocaleString("id-ID")} m²${
+        entry.importedRoomCount > 0 ? `, ${entry.importedRoomCount} ruang` : ""
+      }) tanpa perlu upload ulang file.`,
+      tone: "success",
+    });
+  }, []);
+
+  const handleExportHistoryPdf = useCallback((entry: CalculationHistoryEntry) => {
+    const res = computeAllModulesFromInputs(entry.inputs);
+    exportEngineeringReportPdf({
+      global: {
+        ...entry.inputs.global,
+        engineerName: PATENTED_MEP_CONSULTANT,
+      },
+      lighting: res.lightingResult,
+      electrical: res.electricalResult,
+      water: res.waterResult,
+      pump: res.pumpResult,
+      hvac: res.hvacResult,
+      sanitation: res.sanitationResult,
+      drainage: res.drainageResult,
+      fire: res.fireResult,
+      lightningProtection: res.lightningResult,
+      lowCurrent: res.lowCurrentResult,
+      schedule: res.schedule,
+      electricalInput: res.electricalInput,
+      waterInput: res.waterInput,
+      pumpInput: res.pumpInput,
+      hvacInput: res.hvacInput,
+      sanitationInput: res.sanitationInput,
+      drainageInput: res.drainageInput,
+      fireInput: res.fireInput,
+      lightningInput: res.lightningInput,
+    });
+  }, []);
+
+  const handleDeleteHistoryEntry = useCallback((id: string) => {
+    void deleteHistoryEntry(id).then((nextList) => setHistoryEntries(nextList));
+  }, []);
+
+  const handleClearAllHistory = useCallback(() => {
+    void clearAllHistoryEntries().then((nextList) => setHistoryEntries(nextList));
+  }, []);
+
   // Derived cross-module calculations in strict DAG order (ONLY recalculated from committedInputs)
-  const computed = useMemo(() => {
-    const stats = summarizeBuildingMasses(committedInputs.global.buildingMasses);
-    const lightingResult = calculateLighting(committedInputs.lighting);
-
-    const fireInput = committedInputs.fire.syncFromGlobal
-      ? {
-          ...committedInputs.fire,
-          buildingMasses: committedInputs.global.buildingMasses,
-          areaPerFloorM2: stats.avgFloorAreaM2,
-          floorCount: stats.maxFloorCount,
-        }
-      : committedInputs.fire;
-    const fireResult = calculateFireProtection(fireInput);
-
-    const waterInput = {
-      ...committedInputs.water,
-      occupantsCount: committedInputs.water.syncPopulationFromGlobal
-        ? committedInputs.global.populationCount
-        : committedInputs.water.occupantsCount,
-      fireReserveM3: fireResult.totalFireReserveM3,
-    };
-    const waterResult = calculateWaterSupply(waterInput);
-
-    const pumpInput = committedInputs.pump.syncFlowFromMod3
-      ? {
-          ...committedInputs.pump,
-          flowRateLpm: waterResult.transferPumpFlowLpm,
-        }
-      : committedInputs.pump;
-    const pumpResult = calculatePump(pumpInput);
-
-    const lightingPerHvacZoneW = Math.round(
-      lightingResult.totalBuildingLightingW / Math.max(1, committedInputs.hvac.zoneCount)
-    );
-    const activePreset = BUILDING_TYPOLOGIES[committedInputs.global.typology];
-    const hvacInput = {
-      ...(committedInputs.hvac.syncLightingFromMod1
-        ? {
-            ...committedInputs.hvac,
-            lightingPowerW: lightingPerHvacZoneW,
-          }
-        : committedInputs.hvac),
-      importedRooms: committedInputs.global.importedRooms,
-      roomLightingResults: lightingResult.roomResults,
-      occupantDensityM2PerPerson: activePreset.occupantDensityM2PerPerson,
-      socketLoadWPerM2: activePreset.socketLoadWPerM2,
-    };
-    const hvacResult = calculateHvac(hvacInput);
-
-    const electricalInput = {
-      ...committedInputs.electrical,
-      lightingLoadKw: committedInputs.electrical.syncLightingFromMod1
-        ? Number(lightingResult.totalBuildingLightingKw.toFixed(2))
-        : committedInputs.electrical.lightingLoadKw,
-      hvacLoadKw: committedInputs.electrical.syncHvacFromMod5
-        ? Number(hvacResult.estimatedCompressorElecKw.toFixed(2))
-        : committedInputs.electrical.hvacLoadKw,
-      pumpLoadKw: committedInputs.electrical.syncPumpFromMod4
-        ? Number(pumpResult.recommendedMotorKw.toFixed(2))
-        : committedInputs.electrical.pumpLoadKw,
-    };
-    const cadBim = committedInputs.global.cadBimAnalysis;
-    const electricalResult = calculateElectrical(
-      electricalInput,
-      committedInputs.global.typology,
-      cadBim?.enabled ? cadBim.metrics.maxFeederLengthM : 45
-    );
-
-    const sanitationInput = committedInputs.sanitation.syncFromWaterMod
-      ? {
-          ...committedInputs.sanitation,
-          occupantsCount: waterInput.occupantsCount,
-          cleanWaterPerCapitaL: waterInput.unitConsumptionLiters,
-        }
-      : committedInputs.sanitation;
-    const sanitationResult = calculateSanitation(sanitationInput);
-
-    const drainageInput = committedInputs.drainage.syncFromGlobal
-      ? {
-          ...committedInputs.drainage,
-          catchmentAreaM2: stats.totalRoofAreaM2,
-          rainfallIntensityMmHr: committedInputs.global.rainfallIntensityMmHr,
-        }
-      : committedInputs.drainage;
-    const drainageResult = calculateDrainage(drainageInput);
-
-    const primaryArea =
-      committedInputs.global.buildingMasses[0]?.floorAreaM2 ?? stats.avgFloorAreaM2;
-    const approxLengthM = Math.max(10, Math.round(Math.sqrt(primaryArea * 1.6)));
-    const approxWidthM = Math.max(8, Math.round(primaryArea / approxLengthM));
-    const lightningInput = committedInputs.lightningProtection.syncFromGlobal
-      ? {
-          ...committedInputs.lightningProtection,
-          buildingLengthM: approxLengthM,
-          buildingWidthM: approxWidthM,
-          buildingHeightM: cadBim?.enabled ? cadBim.metrics.buildingHeightM : stats.maxFloorCount * 4,
-        }
-      : committedInputs.lightningProtection;
-    const lightningResult = calculateLightningProtection(lightningInput);
-
-    const lowCurrentResult = calculateLowCurrent({
-      totalAreaM2: stats.totalBuildingAreaM2,
-      floorCount: stats.maxFloorCount,
-      populationCount: committedInputs.global.populationCount,
-      ceilingHeightM: cadBim?.enabled
-        ? cadBim.metrics.ceilingHeightM
-        : committedInputs.lighting.ceilingHeightM,
-      cadBimDetectorOverride: cadBim?.enabled ? cadBim.metrics.fixtureCounts.fireDetectors : undefined,
-      cadBimCctvOverride: cadBim?.enabled ? cadBim.metrics.fixtureCounts.cctvCameras : undefined,
-    });
-
-    const schedule = buildEquipmentSchedule({
-      global: committedInputs.global,
-      lighting: lightingResult,
-      electrical: electricalResult,
-      water: waterResult,
-      pump: pumpResult,
-      hvac: hvacResult,
-      sanitation: sanitationResult,
-      drainage: drainageResult,
-      fire: fireResult,
-      lightningProtection: lightningResult,
-      lowCurrent: lowCurrentResult,
-    });
-
-    return {
-      stats,
-      approxLengthM,
-      approxWidthM,
-      lightingPerHvacZoneW,
-      lightingResult,
-      electricalInput,
-      electricalResult,
-      waterInput,
-      waterResult,
-      pumpInput,
-      pumpResult,
-      hvacInput,
-      hvacResult,
-      sanitationInput,
-      sanitationResult,
-      drainageInput,
-      drainageResult,
-      fireInput,
-      fireResult,
-      lightningInput,
-      lightningResult,
-      lowCurrentResult,
-      schedule,
-    };
-  }, [committedInputs]);
+  const computed = useMemo(
+    () => computeAllModulesFromInputs(committedInputs),
+    [committedInputs]
+  );
 
   const handleExportPdf = () => {
     exportEngineeringReportPdf({
@@ -699,6 +897,20 @@ export function MepCalcApp() {
                 <CheckCircle2 className="h-3.5 w-3.5" />
               )}
               <span>Running</span>
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setActiveTab("history")}
+              className={cn(
+                "h-8 border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800 hover:text-white text-xs",
+                activeTab === "history" && "border-sky-500 bg-sky-900/60 text-white"
+              )}
+              title="Buka daftar histori hasil perhitungan tersimpan"
+            >
+              <History className="h-3.5 w-3.5 text-sky-400" />
+              <span className="hidden sm:inline">Histori ({historyEntries.length})</span>
             </Button>
             <Button
               type="button"
@@ -978,6 +1190,24 @@ export function MepCalcApp() {
                 result={computed.lowCurrentResult}
                 cadCeilingHeightM={committedInputs.global.cadBimAnalysis?.metrics.ceilingHeightM}
                 cadEnabled={committedInputs.global.cadBimAnalysis?.enabled}
+              />
+            )}
+
+            {activeTab === "history" && (
+              <HistoryPanel
+                entries={historyEntries}
+                activeProjectCode={committedInputs.global.projectCode}
+                activeProjectName={committedInputs.global.projectName}
+                activeAreaM2={computed.stats.totalBuildingAreaM2}
+                activeRoomCount={committedInputs.global.importedRooms.reduce(
+                  (sum, r) => sum + (r.quantity || 1),
+                  0
+                )}
+                onSaveCurrentSnapshot={handleSaveHistorySnapshot}
+                onLoadEntry={handleLoadHistoryEntry}
+                onExportEntryPdf={handleExportHistoryPdf}
+                onDeleteEntry={handleDeleteHistoryEntry}
+                onClearAll={handleClearAllHistory}
               />
             )}
           </section>
