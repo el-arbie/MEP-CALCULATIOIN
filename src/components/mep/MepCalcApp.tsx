@@ -179,12 +179,19 @@ function synchronizeInputsForRun(
     stats.massCount !== prevStats.massCount ||
     cad?.enabled !== prevGlobal.cadBimAnalysis?.enabled;
   const cityChanged = !prevGlobal || nextGlobal.cityId !== prevGlobal.cityId;
+  const climateUpdated =
+    Boolean(nextGlobal.historicalClimate) &&
+    nextGlobal.historicalClimate?.fetchedAtIso !== prevGlobal?.historicalClimate?.fetchedAtIso;
   const roomsChanged =
     !prevGlobal ||
     JSON.stringify(nextGlobal.importedRooms) !== JSON.stringify(prevGlobal.importedRooms);
 
   const city =
     INDONESIAN_CITIES.find((c) => c.id === nextGlobal.cityId) ?? INDONESIAN_CITIES[0];
+  const activeOutdoorTempC =
+    nextGlobal.historicalClimate?.cityId === nextGlobal.cityId
+      ? nextGlobal.historicalClimate.maxOutdoorTempC
+      : city.outdoorDesignTempC;
 
   const lighting = {
     ...draft.lighting,
@@ -240,7 +247,7 @@ function synchronizeInputsForRun(
 
   let hvacBase = {
     ...draft.hvac,
-    outdoorTempC: cityChanged ? city.outdoorDesignTempC : draft.hvac.outdoorTempC,
+    outdoorTempC: cityChanged || climateUpdated ? activeOutdoorTempC : draft.hvac.outdoorTempC,
     ceilingHeightM: cad?.enabled ? cad.metrics.ceilingHeightM : draft.hvac.ceilingHeightM,
   };
   if (roomsChanged || geometryChanged) {
@@ -650,17 +657,32 @@ export function MepCalcApp() {
   });
 
   const handleGlobalChange = useCallback((nextGlobal: GlobalProjectConfig) => {
-    setDraftInputs((prev) => ({
-      ...prev,
-      global: {
-        ...nextGlobal,
-        engineerName: PATENTED_MEP_CONSULTANT,
-      },
-      lighting: {
-        ...prev.lighting,
-        importedRooms: nextGlobal.importedRooms,
-      },
-    }));
+    setDraftInputs((prev) => {
+      const climateJustFetched =
+        nextGlobal.historicalClimate?.fetchedAtIso !== prev.global.historicalClimate?.fetchedAtIso;
+      const nextCity =
+        INDONESIAN_CITIES.find((c) => c.id === nextGlobal.cityId) ?? INDONESIAN_CITIES[0];
+      const nextOutdoorTemp =
+        nextGlobal.historicalClimate?.cityId === nextGlobal.cityId
+          ? nextGlobal.historicalClimate.maxOutdoorTempC
+          : nextCity.outdoorDesignTempC;
+
+      return {
+        ...prev,
+        global: {
+          ...nextGlobal,
+          engineerName: PATENTED_MEP_CONSULTANT,
+        },
+        lighting: {
+          ...prev.lighting,
+          importedRooms: nextGlobal.importedRooms,
+        },
+        hvac:
+          climateJustFetched || nextGlobal.cityId !== prev.global.cityId
+            ? { ...prev.hvac, outdoorTempC: nextOutdoorTemp }
+            : prev.hvac,
+      };
+    });
   }, []);
 
   const handleImportRoomsFromModule = useCallback(

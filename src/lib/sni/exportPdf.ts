@@ -1190,10 +1190,13 @@ export function exportEngineeringReportPdf(payload: PdfExportPayload) {
   );
 
   y = drawSubSectionHeading(sdpCtx, y, "2.3.4.", "Sistem Air Hujan", sdpToc);
+  const rainSourceNote = global.historicalClimate
+    ? ` (sumber historis Open-Meteo ERA5 tahun ${global.historicalClimate.year}: hujan tahunan ${formatNum(global.historicalClimate.annualRainfallMm, 1)} mm/thn, R24 maks ${formatNum(global.historicalClimate.maxDailyRainfallMm, 1)} mm/hr)`
+    : "";
   y = drawBodyParagraph(
     sdpCtx,
     y,
-    `Curah hujan rencana kota ditetapkan sebesar ${drainageInput?.rainfallIntensityMmHr ?? global.rainfallIntensityMmHr} mm/jam dengan bidang tangkapan seluas ${formatInt(drainageInput?.catchmentAreaM2 ?? stats.totalRoofAreaM2)} m2. Kemiringan pipa datar minimum 1/50 (<= DN 80) dan 1/100 (>= DN 100). Beban maksimum merujuk SNI 8153:2015 / Lampiran 6, dan dialirkan menuju Sumur Resapan Air Hujan (Lampiran 7).`,
+    `Curah hujan rencana kota ditetapkan sebesar ${drainageInput?.rainfallIntensityMmHr ?? global.rainfallIntensityMmHr} mm/jam${rainSourceNote} dengan bidang tangkapan seluas ${formatInt(drainageInput?.catchmentAreaM2 ?? stats.totalRoofAreaM2)} m2. Kemiringan pipa datar minimum 1/50 (<= DN 80) dan 1/100 (>= DN 100). Beban maksimum merujuk SNI 8153:2015 / Lampiran 6, dan dialirkan menuju Sumur Resapan Air Hujan (Lampiran 7).`,
     30
   );
 

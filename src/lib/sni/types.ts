@@ -108,6 +108,26 @@ export interface CadBimAnalysisConfig {
   metrics: CadBimExtractedMetrics;
 }
 
+export interface HistoricalClimateData {
+  source: string;
+  cityId: string;
+  cityName: string;
+  year: number;
+  latitude: number;
+  longitude: number;
+  daysAnalyzed: number;
+  annualRainfallMm: number;
+  maxDailyRainfallMm: number;
+  maxDailyDate?: string;
+  maxHourlyRainfallMmHr: number;
+  mononobe5MinMmHr: number;
+  mononobe15MinMmHr: number;
+  mononobe60MinMmHr: number;
+  maxOutdoorTempC: number;
+  maxTempDate?: string;
+  fetchedAtIso: string;
+}
+
 export interface GlobalProjectConfig {
   projectName: string;
   projectCode: string;
@@ -128,6 +148,7 @@ export interface GlobalProjectConfig {
   importedRooms: ImportedLightingRoom[];
   importedExcelFileName?: string;
   cadBimAnalysis?: CadBimAnalysisConfig;
+  historicalClimate?: HistoricalClimateData;
 }
 
 // ==========================================

@@ -6,20 +6,23 @@ export interface CityRainfallPreset {
   province: string;
   defaultIntensityMmHr: number;
   outdoorDesignTempC: number;
+  latitude: number;
+  longitude: number;
+  timezone: string;
 }
 
 export const INDONESIAN_CITIES: CityRainfallPreset[] = [
-  { id: "jakarta", name: "DKI Jakarta", province: "DKI Jakarta", defaultIntensityMmHr: 140, outdoorDesignTempC: 34 },
-  { id: "surabaya", name: "Surabaya", province: "Jawa Timur", defaultIntensityMmHr: 130, outdoorDesignTempC: 34.5 },
-  { id: "bandung", name: "Bandung", province: "Jawa Barat", defaultIntensityMmHr: 120, outdoorDesignTempC: 29.5 },
-  { id: "medan", name: "Medan", province: "Sumatera Utara", defaultIntensityMmHr: 145, outdoorDesignTempC: 33.5 },
-  { id: "makassar", name: "Makassar", province: "Sulawesi Selatan", defaultIntensityMmHr: 135, outdoorDesignTempC: 33.5 },
-  { id: "semarang", name: "Semarang", province: "Jawa Tengah", defaultIntensityMmHr: 130, outdoorDesignTempC: 34 },
-  { id: "yogyakarta", name: "Yogyakarta", province: "DI Yogyakarta", defaultIntensityMmHr: 125, outdoorDesignTempC: 33 },
-  { id: "denpasar", name: "Denpasar", province: "Bali", defaultIntensityMmHr: 120, outdoorDesignTempC: 33 },
-  { id: "balikpapan", name: "Balikpapan", province: "Kalimantan Timur", defaultIntensityMmHr: 150, outdoorDesignTempC: 33 },
-  { id: "palembang", name: "Palembang", province: "Sumatera Selatan", defaultIntensityMmHr: 140, outdoorDesignTempC: 33.5 },
-  { id: "gorontalo", name: "Gorontalo", province: "Gorontalo", defaultIntensityMmHr: 120, outdoorDesignTempC: 33.5 },
+  { id: "jakarta", name: "DKI Jakarta", province: "DKI Jakarta", defaultIntensityMmHr: 140, outdoorDesignTempC: 34, latitude: -6.2088, longitude: 106.8456, timezone: "Asia/Jakarta" },
+  { id: "surabaya", name: "Surabaya", province: "Jawa Timur", defaultIntensityMmHr: 130, outdoorDesignTempC: 34.5, latitude: -7.2575, longitude: 112.7521, timezone: "Asia/Jakarta" },
+  { id: "bandung", name: "Bandung", province: "Jawa Barat", defaultIntensityMmHr: 120, outdoorDesignTempC: 29.5, latitude: -6.9175, longitude: 107.6191, timezone: "Asia/Jakarta" },
+  { id: "medan", name: "Medan", province: "Sumatera Utara", defaultIntensityMmHr: 145, outdoorDesignTempC: 33.5, latitude: 3.5952, longitude: 98.6722, timezone: "Asia/Jakarta" },
+  { id: "makassar", name: "Makassar", province: "Sulawesi Selatan", defaultIntensityMmHr: 135, outdoorDesignTempC: 33.5, latitude: -5.1477, longitude: 119.4327, timezone: "Asia/Makassar" },
+  { id: "semarang", name: "Semarang", province: "Jawa Tengah", defaultIntensityMmHr: 130, outdoorDesignTempC: 34, latitude: -6.9932, longitude: 110.4203, timezone: "Asia/Jakarta" },
+  { id: "yogyakarta", name: "Yogyakarta", province: "DI Yogyakarta", defaultIntensityMmHr: 125, outdoorDesignTempC: 33, latitude: -7.7956, longitude: 110.3695, timezone: "Asia/Jakarta" },
+  { id: "denpasar", name: "Denpasar", province: "Bali", defaultIntensityMmHr: 120, outdoorDesignTempC: 33, latitude: -8.6705, longitude: 115.2126, timezone: "Asia/Makassar" },
+  { id: "balikpapan", name: "Balikpapan", province: "Kalimantan Timur", defaultIntensityMmHr: 150, outdoorDesignTempC: 33, latitude: -1.2379, longitude: 116.8529, timezone: "Asia/Makassar" },
+  { id: "palembang", name: "Palembang", province: "Sumatera Selatan", defaultIntensityMmHr: 140, outdoorDesignTempC: 33.5, latitude: -2.9761, longitude: 104.7754, timezone: "Asia/Jakarta" },
+  { id: "gorontalo", name: "Gorontalo", province: "Gorontalo", defaultIntensityMmHr: 120, outdoorDesignTempC: 33.5, latitude: 0.5435, longitude: 123.0568, timezone: "Asia/Makassar" },
 ];
 
 export interface BuildingTypologyPreset {

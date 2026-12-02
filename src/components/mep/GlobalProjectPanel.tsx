@@ -6,12 +6,14 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  CloudRain,
   Download,
   FileSpreadsheet,
   Layers,
   MapPin,
   Play,
   Plus,
+  RefreshCw,
   RotateCcw,
   Ruler,
   SlidersHorizontal,
@@ -52,6 +54,7 @@ import type {
   CadBimExtractedMetrics,
   GlobalProjectConfig,
 } from "@/lib/sni/types";
+import { fetchPreviousYearClimateForCity } from "@/lib/sni/weatherArchive";
 import { formatInt, formatNum } from "@/lib/utils";
 import { FieldRow } from "./FieldRow";
 
@@ -151,6 +154,8 @@ export function GlobalProjectPanel({
   const [isParsingCadBim, setIsParsingCadBim] = useState(false);
   const cadBimInputRef = useRef<HTMLInputElement>(null);
   const cadScheduleInputRef = useRef<HTMLInputElement>(null);
+  const [isFetchingClimate, setIsFetchingClimate] = useState(false);
+  const [climateError, setClimateError] = useState<string | null>(null);
 
   const preset = BUILDING_TYPOLOGIES[config.typology];
   const city = INDONESIAN_CITIES.find((c) => c.id === config.cityId) ?? INDONESIAN_CITIES[0];
@@ -192,12 +197,39 @@ export function GlobalProjectPanel({
 
   const handleCityChange = (cityId: string) => {
     const nextCity = INDONESIAN_CITIES.find((c) => c.id === cityId) ?? INDONESIAN_CITIES[0];
+    setClimateError(null);
     onChangeConfig({
       ...config,
       cityId,
       projectLocation: nextCity.name,
       rainfallIntensityMmHr: nextCity.defaultIntensityMmHr,
+      historicalClimate: undefined,
     });
+  };
+
+  const handleFetchHistoricalClimate = async () => {
+    setClimateError(null);
+    setIsFetchingClimate(true);
+    try {
+      const data = await fetchPreviousYearClimateForCity(city);
+      const recommendedMmHr = Math.max(
+        10,
+        Math.round(data.mononobe5MinMmHr || city.defaultIntensityMmHr)
+      );
+      onChangeConfig({
+        ...config,
+        rainfallIntensityMmHr: recommendedMmHr,
+        historicalClimate: data,
+      });
+    } catch (err) {
+      setClimateError(
+        err instanceof Error
+          ? err.message
+          : "Gagal mengambil data historis Open-Meteo Archive."
+      );
+    } finally {
+      setIsFetchingClimate(false);
+    }
   };
 
   const handleMassChange = (
@@ -599,23 +631,154 @@ export function GlobalProjectPanel({
               label="Lokasi Kota / Provinsi (Curah Hujan & Suhu)"
               badge={`I = ${config.rainfallIntensityMmHr} mm/jam`}
             >
-              <Select value={config.cityId} onValueChange={handleCityChange}>
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {INDONESIAN_CITIES.map((c) => (
-                    <SelectItem key={c.id} value={c.id}>
-                      <span className="inline-flex items-center gap-1.5">
-                        <MapPin className="h-3 w-3 text-sky-600" />
-                        {c.name} ({c.defaultIntensityMmHr} mm/jam, {c.outdoorDesignTempC}°C)
-                      </span>
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <div className="flex items-center gap-1.5">
+                <Select value={config.cityId} onValueChange={handleCityChange}>
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {INDONESIAN_CITIES.map((c) => (
+                      <SelectItem key={c.id} value={c.id}>
+                        <span className="inline-flex items-center gap-1.5">
+                          <MapPin className="h-3 w-3 text-sky-600" />
+                          {c.name} (
+                          {config.historicalClimate?.cityId === c.id
+                            ? `${config.rainfallIntensityMmHr} mm/jam, ${config.historicalClimate.maxOutdoorTempC}°C`
+                            : `${c.defaultIntensityMmHr} mm/jam, ${c.outdoorDesignTempC}°C`}
+                          )
+                        </span>
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={isFetchingClimate}
+                  onClick={handleFetchHistoricalClimate}
+                  title="Ambil curah hujan & suhu maksimum historis 1 tahun penuh sebelumnya (Open-Meteo ERA5 Archive, gratis tanpa API key)"
+                  className="h-9 shrink-0 px-2.5 text-[11px] border-sky-300 bg-sky-50/70 text-sky-900 hover:bg-sky-100"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${isFetchingClimate ? "animate-spin" : ""}`} />
+                  <span className="hidden sm:inline">
+                    {isFetchingClimate ? "Mengambil..." : "Data Historis"}
+                  </span>
+                </Button>
+              </div>
             </FieldRow>
           </div>
+
+          {climateError && (
+            <div className="rounded border border-red-200 bg-red-50 px-3 py-1.5 text-[11px] text-red-800">
+              {climateError}
+            </div>
+          )}
+
+          {config.historicalClimate && config.historicalClimate.cityId === config.cityId && (
+            <div className="rounded-md border border-cyan-200 bg-cyan-50/50 px-3 py-2 text-[11px] text-slate-800 space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <CloudRain className="h-3.5 w-3.5 text-cyan-700" />
+                  <span className="font-semibold text-cyan-950">
+                    Data Historis {config.historicalClimate.cityName} Tahun {config.historicalClimate.year}
+                  </span>
+                  <Badge variant="outline" className="bg-white font-mono text-[10px] text-cyan-900 border-cyan-300">
+                    Open-Meteo ERA5 ({config.historicalClimate.latitude.toFixed(2)},{" "}
+                    {config.historicalClimate.longitude.toFixed(2)})
+                  </Badge>
+                </div>
+                <div className="flex flex-wrap items-center gap-1">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() =>
+                      onChangeConfig({
+                        ...config,
+                        rainfallIntensityMmHr: Math.max(
+                          10,
+                          Math.round(config.historicalClimate!.mononobe5MinMmHr)
+                        ),
+                      })
+                    }
+                    className={`h-6 px-2 text-[10px] ${
+                      config.rainfallIntensityMmHr ===
+                      Math.round(config.historicalClimate.mononobe5MinMmHr)
+                        ? "border-cyan-600 bg-cyan-600 text-white hover:bg-cyan-700"
+                        : "bg-white text-slate-700"
+                    }`}
+                  >
+                    Pakai Mononobe 5 mnt ({Math.round(config.historicalClimate.mononobe5MinMmHr)} mm/jam)
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() =>
+                      onChangeConfig({
+                        ...config,
+                        rainfallIntensityMmHr: Math.max(
+                          100,
+                          Math.round(config.historicalClimate!.mononobe5MinMmHr)
+                        ),
+                      })
+                    }
+                    className={`h-6 px-2 text-[10px] ${
+                      config.rainfallIntensityMmHr ===
+                      Math.max(100, Math.round(config.historicalClimate.mononobe5MinMmHr))
+                        ? "border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700"
+                        : "bg-white text-slate-700"
+                    }`}
+                  >
+                    Min. Aman SNI 8153 ({Math.max(100, Math.round(config.historicalClimate.mononobe5MinMmHr))} mm/jam)
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() =>
+                      onChangeConfig({
+                        ...config,
+                        rainfallIntensityMmHr: city.defaultIntensityMmHr,
+                        historicalClimate: undefined,
+                      })
+                    }
+                    className="h-6 px-1.5 text-[10px] text-slate-600"
+                  >
+                    Reset Preset
+                  </Button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[10px] font-mono text-slate-700">
+                <span>
+                  Hujan Tahunan: <strong>{formatNum(config.historicalClimate.annualRainfallMm, 1)} mm/thn</strong>
+                </span>
+                <span>
+                  R24 Maks Harian: <strong>{formatNum(config.historicalClimate.maxDailyRainfallMm, 1)} mm/hr</strong>
+                  {config.historicalClimate.maxDailyDate ? ` (${config.historicalClimate.maxDailyDate})` : ""}
+                </span>
+                <span>
+                  Puncak 1 Jam ERA5: <strong>{formatNum(config.historicalClimate.maxHourlyRainfallMmHr, 1)} mm/jam</strong>
+                </span>
+                <span>
+                  Mononobe 5/15/60 mnt:{" "}
+                  <strong>
+                    {config.historicalClimate.mononobe5MinMmHr}/{config.historicalClimate.mononobe15MinMmHr}/
+                    {config.historicalClimate.mononobe60MinMmHr} mm/jam
+                  </strong>
+                </span>
+                <span>
+                  Suhu Luar Maks (HVAC): <strong>{config.historicalClimate.maxOutdoorTempC}°C</strong>
+                  {config.historicalClimate.maxTempDate ? ` (${config.historicalClimate.maxTempDate})` : ""}
+                </span>
+              </div>
+              <div className="text-[10px] text-slate-600">
+                Catatan: Data diambil dari model satelit/reanalisis <em>Open-Meteo Archive (ERA5 grid ~25 km)</em>, bukan pos penakar BMKG darat. Untuk desain talang SNI 8153:2015 yang aman terhadap badai konvektif lokal, disarankan tetap memakai basis minimal 100 mm/jam jika nilai Mononobe ERA5 lebih kecil.
+              </div>
+            </div>
+          )}
 
           {/* Baris 2: Tipologi, Massa Bangunan & Ringkasan Total Kawasan */}
           <div className="grid grid-cols-1 gap-3 lg:grid-cols-12 items-end">
