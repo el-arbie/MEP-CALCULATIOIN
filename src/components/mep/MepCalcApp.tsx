@@ -12,7 +12,6 @@ import {
   Compass,
   Container,
   Droplets,
-  FileDown,
   Flame,
   Gauge,
   History,
@@ -48,7 +47,8 @@ import {
   summarizeBuildingMasses,
   type AllModuleInputs,
 } from "@/lib/sni/defaults";
-import { exportEngineeringReportPdf } from "@/lib/sni/exportPdf";
+import { exportEngineeringReportPdf, type PdfExportPayload } from "@/lib/sni/exportPdf";
+import { exportEngineeringReportWord } from "@/lib/sni/exportWord";
 import {
   clearAllHistoryEntries,
   deleteHistoryEntry,
@@ -71,6 +71,7 @@ import type {
 } from "@/lib/sni/types";
 import { cn, formatNum } from "@/lib/utils";
 import { ExecutiveSummary } from "./ExecutiveSummary";
+import { ExportMenuButton } from "./ExportMenuButton";
 import { GlobalProjectPanel } from "./GlobalProjectPanel";
 import { HistoryPanel } from "./HistoryPanel";
 import { Module1Lighting } from "./Module1Lighting";
@@ -877,13 +878,12 @@ export function MepCalcApp() {
     });
   }, []);
 
-  const handleExportHistoryPdf = useCallback((entry: CalculationHistoryEntry) => {
-    const res = computeAllModulesFromInputs(entry.inputs);
-    exportEngineeringReportPdf({
-      global: {
-        ...entry.inputs.global,
-        engineerName: PATENTED_MEP_CONSULTANT,
-      },
+  const toExportPayload = useCallback(
+    (
+      globalConfig: GlobalProjectConfig,
+      res: ReturnType<typeof computeAllModulesFromInputs>
+    ): PdfExportPayload => ({
+      global: globalConfig,
       lighting: res.lightingResult,
       electrical: res.electricalResult,
       water: res.waterResult,
@@ -905,8 +905,35 @@ export function MepCalcApp() {
       fireInput: res.fireInput,
       lightningInput: res.lightningInput,
       elevatorInput: res.elevatorInput,
-    });
-  }, []);
+    }),
+    []
+  );
+
+  const handleExportHistoryPdf = useCallback(
+    (entry: CalculationHistoryEntry) => {
+      const res = computeAllModulesFromInputs(entry.inputs);
+      exportEngineeringReportPdf(
+        toExportPayload(
+          { ...entry.inputs.global, engineerName: PATENTED_MEP_CONSULTANT },
+          res
+        )
+      );
+    },
+    [toExportPayload]
+  );
+
+  const handleExportHistoryWord = useCallback(
+    async (entry: CalculationHistoryEntry) => {
+      const res = computeAllModulesFromInputs(entry.inputs);
+      await exportEngineeringReportWord(
+        toExportPayload(
+          { ...entry.inputs.global, engineerName: PATENTED_MEP_CONSULTANT },
+          res
+        )
+      );
+    },
+    [toExportPayload]
+  );
 
   const handleDeleteHistoryEntry = useCallback((id: string) => {
     void deleteHistoryEntry(id).then((nextList) => setHistoryEntries(nextList));
@@ -922,31 +949,17 @@ export function MepCalcApp() {
     [committedInputs]
   );
 
+  const buildExportPayload = useCallback(
+    (): PdfExportPayload => toExportPayload(committedInputs.global, computed),
+    [committedInputs.global, computed, toExportPayload]
+  );
+
   const handleExportPdf = () => {
-    exportEngineeringReportPdf({
-      global: committedInputs.global,
-      lighting: computed.lightingResult,
-      electrical: computed.electricalResult,
-      water: computed.waterResult,
-      pump: computed.pumpResult,
-      hvac: computed.hvacResult,
-      sanitation: computed.sanitationResult,
-      drainage: computed.drainageResult,
-      fire: computed.fireResult,
-      lightningProtection: computed.lightningResult,
-      lowCurrent: computed.lowCurrentResult,
-      elevator: computed.elevatorResult,
-      schedule: computed.schedule,
-      electricalInput: computed.electricalInput,
-      waterInput: computed.waterInput,
-      pumpInput: computed.pumpInput,
-      hvacInput: computed.hvacInput,
-      sanitationInput: computed.sanitationInput,
-      drainageInput: computed.drainageInput,
-      fireInput: computed.fireInput,
-      lightningInput: computed.lightningInput,
-      elevatorInput: computed.elevatorInput,
-    });
+    exportEngineeringReportPdf(buildExportPayload());
+  };
+
+  const handleExportWord = async () => {
+    await exportEngineeringReportWord(buildExportPayload());
   };
 
   return (
@@ -1036,15 +1049,11 @@ export function MepCalcApp() {
               <Printer className="h-3.5 w-3.5" />
               <span className="hidden md:inline">Cetak</span>
             </Button>
-            <Button
-              type="button"
-              size="sm"
-              onClick={handleExportPdf}
-              className="h-8 bg-sky-600 hover:bg-sky-500 text-white text-xs"
-            >
-              <FileDown className="h-3.5 w-3.5" />
-              <span>Export PDF</span>
-            </Button>
+            <ExportMenuButton
+              label="Export Laporan"
+              onExportPdf={handleExportPdf}
+              onExportWord={handleExportWord}
+            />
           </div>
         </div>
       </header>
@@ -1184,6 +1193,7 @@ export function MepCalcApp() {
                 elevator={computed.elevatorResult}
                 schedule={computed.schedule}
                 onExportPdf={handleExportPdf}
+                onExportWord={handleExportWord}
                 onPrintReport={() => handlePrint()}
                 onNavigateModule={(id) => setActiveTab(id as ModuleTabId)}
               />
@@ -1332,6 +1342,7 @@ export function MepCalcApp() {
                 onSaveCurrentSnapshot={handleSaveHistorySnapshot}
                 onLoadEntry={handleLoadHistoryEntry}
                 onExportEntryPdf={handleExportHistoryPdf}
+                onExportEntryWord={handleExportHistoryWord}
                 onDeleteEntry={handleDeleteHistoryEntry}
                 onClearAll={handleClearAllHistory}
               />

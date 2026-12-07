@@ -3,7 +3,6 @@
 import {
   CheckCircle2,
   Droplets,
-  FileDown,
   Flame,
   Printer,
   Snowflake,
@@ -23,6 +22,7 @@ import {
 } from "recharts";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ExportMenuButton } from "./ExportMenuButton";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   Table,
@@ -65,6 +65,7 @@ interface ExecutiveSummaryProps {
   elevator?: ElevatorResult;
   schedule: EquipmentScheduleItem[];
   onExportPdf: () => void;
+  onExportWord: () => Promise<void> | void;
   onPrintReport: () => void;
   onNavigateModule: (tabId: string) => void;
 }
@@ -84,6 +85,7 @@ export function ExecutiveSummary({
   elevator,
   schedule,
   onExportPdf,
+  onExportWord,
   onPrintReport,
   onNavigateModule,
 }: ExecutiveSummaryProps) {
@@ -216,10 +218,12 @@ export function ExecutiveSummary({
             <Printer className="h-4 w-4" />
             <span>Cetak / Print Sheet</span>
           </Button>
-          <Button type="button" size="sm" onClick={onExportPdf}>
-            <FileDown className="h-4 w-4" />
-            <span>Unduh Laporan PDF (SNI)</span>
-          </Button>
+          <ExportMenuButton
+            label="Unduh Laporan (SNI)"
+            onExportPdf={onExportPdf}
+            onExportWord={onExportWord}
+            className="h-9"
+          />
         </div>
       </div>
 

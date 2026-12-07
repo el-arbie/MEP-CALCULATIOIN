@@ -5,7 +5,6 @@ import {
   BookmarkPlus,
   Building2,
   Clock,
-  FileDown,
   FileSpreadsheet,
   FolderOpen,
   History,
@@ -17,6 +16,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { ExportMenuButton } from "./ExportMenuButton";
 import type { CalculationHistoryEntry } from "@/lib/sni/historyStorage";
 import { BUILDING_TYPOLOGIES } from "@/lib/sni/presets";
 import { formatInt, formatNum } from "@/lib/utils";
@@ -30,6 +30,7 @@ interface HistoryPanelProps {
   onSaveCurrentSnapshot: () => void;
   onLoadEntry: (entry: CalculationHistoryEntry) => void;
   onExportEntryPdf: (entry: CalculationHistoryEntry) => void;
+  onExportEntryWord: (entry: CalculationHistoryEntry) => Promise<void> | void;
   onDeleteEntry: (id: string) => void;
   onClearAll: () => void;
 }
@@ -43,6 +44,7 @@ export function HistoryPanel({
   onSaveCurrentSnapshot,
   onLoadEntry,
   onExportEntryPdf,
+  onExportEntryWord,
   onDeleteEntry,
   onClearAll,
 }: HistoryPanelProps) {
@@ -240,16 +242,12 @@ export function HistoryPanel({
                           <FolderOpen className="h-3.5 w-3.5" />
                           <span>Muat &amp; Tampilkan</span>
                         </Button>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          onClick={() => onExportEntryPdf(entry)}
-                          className="h-7 border-sky-300 text-sky-800 hover:bg-sky-50 text-xs"
-                        >
-                          <FileDown className="h-3.5 w-3.5" />
-                          <span>PDF</span>
-                        </Button>
+                        <ExportMenuButton
+                          label="Export"
+                          onExportPdf={() => onExportEntryPdf(entry)}
+                          onExportWord={() => onExportEntryWord(entry)}
+                          className="h-7"
+                        />
                         <Button
                           type="button"
                           variant="ghost"
