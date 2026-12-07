@@ -337,3 +337,45 @@ export const SOIL_INFILTRATION_PRESETS: Record<
   SANDY_LOAM: { label: "Lempung Berpasir (Daya Serap Sedang)", percolationLPerM2Day: 35, permeabilityMPerHr: 0.06 },
   CLAY_LOAM: { label: "Tanah Lempung / Liat (Daya Serap Rendah)", percolationLPerM2Day: 18, permeabilityMPerHr: 0.02 },
 };
+
+// Kapasitas Standar Kabin Lift Penumpang (SNI 03-6573-2001, @ 68 kg/orang)
+export const ELEVATOR_CAR_CAPACITIES: {
+  kg: number;
+  nominalPersons: number;
+  label: string;
+}[] = [
+  { kg: 450, nominalPersons: 6, label: "450 kg (±6 Orang — Home/Low-Rise)" },
+  { kg: 630, nominalPersons: 8, label: "630 kg (±8 Orang — Kompak)" },
+  { kg: 800, nominalPersons: 10, label: "800 kg (±10–11 Orang — Standar)" },
+  { kg: 1000, nominalPersons: 13, label: "1.000 kg (±13–14 Orang — Perkantoran/Hotel)" },
+  { kg: 1150, nominalPersons: 16, label: "1.150 kg (±16–17 Orang — Komersial/RS)" },
+  { kg: 1350, nominalPersons: 18, label: "1.350 kg (±18–20 Orang — High-Traffic)" },
+  { kg: 1600, nominalPersons: 21, label: "1.600 kg (±21–24 Orang — Bed/Service/Mall)" },
+];
+
+export const ELEVATOR_SPEED_OPTIONS: { mps: number; label: string }[] = [
+  { mps: 0.75, label: "0.75 m/det (45 mpm — Rumah/2–4 Lt)" },
+  { mps: 1.0, label: "1.00 m/det (60 mpm — Low-Rise ≤ 6 Lt)" },
+  { mps: 1.5, label: "1.50 m/det (90 mpm — Mid-Rise 5–10 Lt)" },
+  { mps: 1.75, label: "1.75 m/det (105 mpm — Mid-Rise 8–14 Lt)" },
+  { mps: 2.0, label: "2.00 m/det (120 mpm — High-Rise 10–20 Lt)" },
+  { mps: 2.5, label: "2.50 m/det (150 mpm — Tower > 15 Lt)" },
+];
+
+// Parameter Standar HC5 & Waktu Tunggu per Tipologi (SNI 03-6573-2001)
+export const ELEVATOR_SNI_DEFAULTS_BY_TYPOLOGY: Record<
+  BuildingTypologyId,
+  {
+    hc5TargetPercent: number;
+    maxWaitingTimeSec: number;
+    defaultCarCapacityKg: number;
+    defaultSpeedMps: number;
+  }
+> = {
+  office: { hc5TargetPercent: 12, maxWaitingTimeSec: 35, defaultCarCapacityKg: 1000, defaultSpeedMps: 1.5 },
+  hospital: { hc5TargetPercent: 10, maxWaitingTimeSec: 45, defaultCarCapacityKg: 1600, defaultSpeedMps: 1.0 },
+  school: { hc5TargetPercent: 14, maxWaitingTimeSec: 40, defaultCarCapacityKg: 1000, defaultSpeedMps: 1.0 },
+  hotel: { hc5TargetPercent: 8, maxWaitingTimeSec: 60, defaultCarCapacityKg: 1000, defaultSpeedMps: 1.75 },
+  mall: { hc5TargetPercent: 12, maxWaitingTimeSec: 40, defaultCarCapacityKg: 1350, defaultSpeedMps: 1.5 },
+  residential: { hc5TargetPercent: 6, maxWaitingTimeSec: 60, defaultCarCapacityKg: 450, defaultSpeedMps: 0.75 },
+};

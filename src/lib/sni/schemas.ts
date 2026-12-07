@@ -70,6 +70,7 @@ export const electricalSchema = z.object({
   syncLightingFromMod1: z.boolean(),
   syncHvacFromMod5: z.boolean(),
   syncPumpFromMod4: z.boolean(),
+  syncLiftFromMod15: z.boolean().optional(),
   lightingLoadKw: z.coerce.number().min(0).max(50000),
   socketLoadKw: z.coerce.number().min(0).max(50000),
   hvacLoadKw: z.coerce.number().min(0).max(50000),
@@ -179,4 +180,20 @@ export const lightningProtectionSchema = z.object({
   protectionRadiusR: z.coerce.number().min(15).max(120),
   allowableFrequencyNc: z.coerce.number().min(0.01).max(1.0),
   faultDurationSec: z.coerce.number().min(0.0001).max(0.1),
+});
+
+export const elevatorSchema = z.object({
+  syncFromGlobal: z.boolean(),
+  populationCount: z.coerce.number().int().min(1).max(500000),
+  floorCount: z.coerce.number().int().min(1).max(150),
+  servedUpperFloors: z.coerce.number().int().min(1).max(150),
+  floorToFloorHeightM: z.coerce.number().min(2.4).max(10),
+  carCapacityKg: z.coerce.number().min(250).max(5000),
+  ratedSpeedMps: z.coerce.number().min(0.3).max(8),
+  driveType: z.enum(["GEARLESS_VVVF", "GEARED_VVVF", "HYDRAULIC"]),
+  counterweightBalanceRatio: z.coerce.number().min(0).max(0.6),
+  hc5TargetPercent: z.coerce.number().min(2).max(30),
+  maxWaitingTimeSec: z.coerce.number().min(15).max(180),
+  manualUnitMode: z.boolean(),
+  manualUnitCount: z.coerce.number().int().min(0).max(50),
 });

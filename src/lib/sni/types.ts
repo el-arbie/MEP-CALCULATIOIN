@@ -231,6 +231,7 @@ export interface ElectricalInput {
   syncLightingFromMod1: boolean;
   syncHvacFromMod5: boolean;
   syncPumpFromMod4: boolean;
+  syncLiftFromMod15?: boolean;
   lightingLoadKw: number;
   socketLoadKw: number;
   hvacLoadKw: number;
@@ -581,5 +582,56 @@ export interface LowCurrentResult {
   outdoorCameras: number;
   totalCamerasWithSpare: number;
   nvr16ChUnits: number;
+  steps: FormulaStep[];
+}
+
+// ==========================================
+// 13. TRANSPORTASI VERTIKAL / LIFT (SNI 03-6573-2001 & PUIL 2020)
+// ==========================================
+export type ElevatorDriveType = "GEARLESS_VVVF" | "GEARED_VVVF" | "HYDRAULIC";
+
+export interface ElevatorInput {
+  syncFromGlobal: boolean;
+  populationCount: number;
+  floorCount: number;
+  servedUpperFloors: number;
+  floorToFloorHeightM: number;
+  carCapacityKg: number;
+  ratedSpeedMps: number;
+  driveType: ElevatorDriveType;
+  counterweightBalanceRatio: number;
+  hc5TargetPercent: number;
+  maxWaitingTimeSec: number;
+  manualUnitMode: boolean;
+  manualUnitCount: number;
+}
+
+export interface ElevatorResult {
+  nominalPersonsPerCar: number;
+  effectivePersonsPerCar: number;
+  travelHeightM: number;
+  probableStopsS: number;
+  highestReversalFloorHrev: number;
+  roundTripTimeSec: number;
+  unitHandlingCapacity5Min: number;
+  requiredHc5Persons: number;
+  unitsByCapacity: number;
+  unitsByWaitingTime: number;
+  recommendedUnitCount: number;
+  finalUnitCount: number;
+  isManualCount: boolean;
+  actualGhcPersons: number;
+  actualHc5Percent: number;
+  waitingIntervalSec: number;
+  sniStatus: "PASS" | "WARNING";
+  unitMechanicalKw: number;
+  unitMotorKw: number;
+  unitRatedKw: number;
+  totalInstalledKw: number;
+  diversityFactor: number;
+  totalDemandKw: number;
+  totalApparentKva: number;
+  nominalCurrentA: number;
+  recommendedBreakerA: number;
   steps: FormulaStep[];
 }

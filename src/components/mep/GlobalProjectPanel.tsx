@@ -44,7 +44,11 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { createDefaultCadBimAnalysis, parseCadBimFile } from "@/lib/sni/cadBimImport";
-import { PATENTED_MEP_CONSULTANT, summarizeBuildingMasses } from "@/lib/sni/defaults";
+import {
+  deriveMassGeometryFromRooms,
+  PATENTED_MEP_CONSULTANT,
+  summarizeBuildingMasses,
+} from "@/lib/sni/defaults";
 import { downloadRoomExcelTemplate, parseRoomExcelFile } from "@/lib/sni/excelImport";
 import { BUILDING_TYPOLOGIES, INDONESIAN_CITIES, ROOM_LIGHTING_PRESETS } from "@/lib/sni/presets";
 import type {
@@ -313,10 +317,18 @@ export function GlobalProjectPanel({
       });
       setExcelWarnings(parsed.warnings);
       setExpandedMassPreviewId(targetMass.id);
+      const derived = deriveMassGeometryFromRooms(parsed.rooms);
       const nextMasses = config.buildingMasses.map((m, idx) =>
         idx === massIndex
           ? {
               ...m,
+              ...(derived
+                ? {
+                    floorAreaM2: derived.floorAreaM2,
+                    floorCount: derived.floorCount,
+                    roofAreaM2: derived.roofAreaM2,
+                  }
+                : {}),
               importedRooms: parsed.rooms,
               importedExcelFileName: file.name,
             }
@@ -384,34 +396,75 @@ export function GlobalProjectPanel({
         parsed.analysis.revitMetadata.detectedLevels.length >= 2
           ? parsed.analysis.revitMetadata.detectedLevels.length
           : undefined;
-      const nextMasses =
-        revitFloors && config.buildingMasses.length === 1
-          ? config.buildingMasses.map((m, idx) =>
-              idx === 0
-                ? {
-                    ...m,
-                    floorCount: revitFloors,
-                    populationCount: config.autoPopulation
-                      ? computeMassAutoPop(m.floorAreaM2, revitFloors)
-                      : m.populationCount,
-                  }
-                : m
-            )
-          : config.buildingMasses;
-      const baseSynced =
-        nextMasses !== config.buildingMasses
-          ? syncConfigWithMasses(nextMasses, config.autoPopulation)
-          : config;
+
+      const derivedFromCadRooms =
+        parsed.extractedRooms.length > 0
+          ? deriveMassGeometryFromRooms(parsed.extractedRooms)
+          : null;
+
+      let nextMasses = config.buildingMasses;
+      if (derivedFromCadRooms) {
+        nextMasses = config.buildingMasses.map((m, idx) =>
+          idx === 0
+            ? {
+                ...m,
+                floorAreaM2: derivedFromCadRooms.floorAreaM2,
+                floorCount: derivedFromCadRooms.floorCount,
+                roofAreaM2: derivedFromCadRooms.roofAreaM2,
+                importedRooms: parsed.extractedRooms.map((r) => ({
+                  ...r,
+                  massName: m.name,
+                })),
+                importedExcelFileName: `${file.name} (CAD/BIM)`,
+              }
+            : m
+        );
+      } else if (config.buildingMasses.length === 1) {
+        const m0 = config.buildingMasses[0];
+        const targetFloors = revitFloors ?? (parsed.analysis.metrics.floorCount > 1 ? parsed.analysis.metrics.floorCount : undefined);
+        const hasExistingExcelRooms = (m0.importedRooms?.length ?? 0) > 0;
+        const canApplyCadArea =
+          !hasExistingExcelRooms &&
+          parsed.analysis.parseStatus === "PARSED_GEOMETRY" &&
+          parsed.analysis.metrics.totalAreaM2 > 0;
+
+        if (targetFloors || canApplyCadArea) {
+          const effFloors = targetFloors ?? m0.floorCount;
+          const effFloorArea = canApplyCadArea
+            ? Math.max(1, Math.round(parsed.analysis.metrics.totalAreaM2 / Math.max(1, effFloors)))
+            : m0.floorAreaM2;
+          const effRoofArea = canApplyCadArea
+            ? Math.max(1, Math.round(parsed.analysis.metrics.roofAreaM2 || effFloorArea))
+            : m0.roofAreaM2;
+
+          nextMasses = config.buildingMasses.map((m, idx) =>
+            idx === 0
+              ? {
+                  ...m,
+                  floorAreaM2: effFloorArea,
+                  floorCount: effFloors,
+                  roofAreaM2: effRoofArea,
+                }
+              : m
+          );
+        }
+      }
+
+      const synced = syncConfigWithMasses(nextMasses, config.autoPopulation);
 
       onChangeConfig({
-        ...baseSynced,
-        cadBimAnalysis: parsed.analysis,
-        ...(parsed.extractedRooms.length > 0
+        ...synced,
+        cadBimAnalysis: derivedFromCadRooms
           ? {
-              importedRooms: parsed.extractedRooms,
-              importedExcelFileName: `${file.name} (CAD/BIM)`,
+              ...parsed.analysis,
+              metrics: {
+                ...parsed.analysis.metrics,
+                totalAreaM2: derivedFromCadRooms.totalAreaM2,
+                floorCount: derivedFromCadRooms.floorCount,
+                roofAreaM2: derivedFromCadRooms.roofAreaM2,
+              },
             }
-          : {}),
+          : parsed.analysis,
       });
     } catch (err) {
       setCadBimError(err instanceof Error ? err.message : "Gagal menganalisis file DWG/Revit.");
@@ -438,10 +491,27 @@ export function GlobalProjectPanel({
       if (parsed.extractedRooms.length === 0) {
         throw new Error("Tidak ada data ruangan yang terbaca dari file schedule/model ini.");
       }
+      const derived = deriveMassGeometryFromRooms(parsed.extractedRooms);
+      const nextMasses = config.buildingMasses.map((m, idx) =>
+        idx === 0
+          ? {
+              ...m,
+              ...(derived
+                ? {
+                    floorAreaM2: derived.floorAreaM2,
+                    floorCount: derived.floorCount,
+                    roofAreaM2: derived.roofAreaM2,
+                  }
+                : {}),
+              importedRooms: parsed.extractedRooms.map((r) => ({ ...r, massName: m.name })),
+              importedExcelFileName: `${file.name} (Revit Schedule)`,
+            }
+          : m
+      );
+      const synced = syncConfigWithMasses(nextMasses, config.autoPopulation);
+
       onChangeConfig({
-        ...config,
-        importedRooms: parsed.extractedRooms,
-        importedExcelFileName: `${file.name} (Revit Schedule)`,
+        ...synced,
         cadBimAnalysis: {
           ...cadBim,
           enabled: true,
@@ -449,13 +519,13 @@ export function GlobalProjectPanel({
           parseStatus: "PARSED_GEOMETRY",
           summaryNotes: [
             ...cadBim.summaryNotes.filter((n) => !n.includes("Untuk membaca daftar ruangan")),
-            `Schedule ruangan dari "${file.name}" digabungkan: ${parsed.extractedRooms.length} ruangan (${formatNum(parsed.analysis.metrics.totalAreaM2)} m²) terhubung ke modul Pencahayaan & HVAC.`,
+            `Schedule ruangan dari "${file.name}" digabungkan: ${parsed.extractedRooms.length} ruangan (${formatNum(derived?.totalAreaM2 ?? parsed.analysis.metrics.totalAreaM2)} m²) terhubung ke Massa & modul Pencahayaan/HVAC.`,
           ],
           metrics: {
             ...cadBim.metrics,
-            totalAreaM2: parsed.analysis.metrics.totalAreaM2,
-            roofAreaM2: parsed.analysis.metrics.roofAreaM2,
-            floorCount: parsed.analysis.metrics.floorCount,
+            totalAreaM2: derived?.totalAreaM2 ?? parsed.analysis.metrics.totalAreaM2,
+            roofAreaM2: derived?.roofAreaM2 ?? parsed.analysis.metrics.roofAreaM2,
+            floorCount: derived?.floorCount ?? parsed.analysis.metrics.floorCount,
             detectedRoomCount: parsed.extractedRooms.length,
             detectedLayers:
               cadBim.metrics.detectedLayers.length > 0

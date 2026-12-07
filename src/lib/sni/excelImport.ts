@@ -423,7 +423,7 @@ export async function parseRoomExcelFile(
     const rawElevation = colMap.elevation !== -1 ? parseNumeric(row[colMap.elevation]) : null;
 
     const ceilingHeightM =
-      rawCeiling && rawCeiling >= 2 && rawCeiling <= 25 ? Number(rawCeiling.toFixed(2)) : 3.2;
+      rawCeiling && rawCeiling >= 2 && rawCeiling <= 25 ? Number(rawCeiling.toFixed(2)) : 2.8;
     // Gunakan standar SNI 6197:2020 otomatis bila file tidak menyediakan kolom Lux/LPD khusus
     const targetLux =
       rawLux && rawLux >= 10 && rawLux <= 3000 ? Math.round(rawLux) : matchedPreset.targetLux;

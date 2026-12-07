@@ -39,7 +39,7 @@ export function createDefaultCadBimAnalysis(
       totalAreaM2: Math.max(20, Math.round(fArea)),
       roofAreaM2: Math.max(20, Math.round(rArea)),
       floorCount: fCount,
-      ceilingHeightM: 3.2,
+      ceilingHeightM: 2.8,
       buildingHeightM: fCount * 4,
       windowWallRatioPct: 25,
       maxFeederLengthM: Math.max(
@@ -883,13 +883,15 @@ async function parseDwgBinary(
             roomName,
             roomFunctionId: fnPreset.id,
             areaM2: Number(poly.areaM2.toFixed(2)),
-            ceilingHeightM: 3.2,
+            ceilingHeightM: 2.8,
             targetLux: fnPreset.targetLux,
             maxLpdLimit: fnPreset.maxLpd,
             quantity: 1,
           };
         });
 
+        const dwgFloorSet = new Set(extractedRooms.map((r) => r.floorLabel));
+        const dwgFloorCount = Math.max(1, dwgFloorSet.size > 1 ? dwgFloorSet.size : currentFloorCount);
         const totalAreaM2 =
           extractedRooms.length > 0
             ? Number(extractedRooms.reduce((s, r) => s + r.areaM2, 0).toFixed(1))
@@ -914,9 +916,9 @@ async function parseDwgBinary(
             ],
             metrics: {
               totalAreaM2,
-              roofAreaM2: Math.max(20, Math.round(totalAreaM2 / Math.max(1, currentFloorCount))),
-              floorCount: currentFloorCount,
-              ceilingHeightM: 3.2,
+              roofAreaM2: Math.max(20, Math.round(totalAreaM2 / dwgFloorCount)),
+              floorCount: dwgFloorCount,
+              ceilingHeightM: 2.8,
               buildingHeightM: currentFloorCount * 4,
               windowWallRatioPct: 25,
               maxFeederLengthM: Math.max(25, Math.round(Math.sqrt(Math.max(20, totalAreaM2)) * 1.4)),
@@ -1105,13 +1107,15 @@ function parseDxfText(
       roomName,
       roomFunctionId: fnPreset.id,
       areaM2: Number(poly.areaM2.toFixed(2)),
-      ceilingHeightM: 3.2,
+      ceilingHeightM: 2.8,
       targetLux: fnPreset.targetLux,
       maxLpdLimit: fnPreset.maxLpd,
       quantity: 1,
     };
   });
 
+  const dxfFloorSet = new Set(extractedRooms.map((r) => r.floorLabel));
+  const dxfFloorCount = Math.max(1, dxfFloorSet.size > 1 ? dxfFloorSet.size : preset.defaultFloorCount);
   const totalAreaM2 =
     extractedRooms.length > 0
       ? Number(extractedRooms.reduce((s, r) => s + r.areaM2, 0).toFixed(1))
@@ -1139,9 +1143,9 @@ function parseDxfText(
       summaryNotes: notes,
       metrics: {
         totalAreaM2,
-        roofAreaM2: Math.max(20, Math.round(totalAreaM2 / Math.max(1, preset.defaultFloorCount))),
-        floorCount: preset.defaultFloorCount,
-        ceilingHeightM: 3.2,
+        roofAreaM2: Math.max(20, Math.round(totalAreaM2 / dxfFloorCount)),
+        floorCount: dxfFloorCount,
+        ceilingHeightM: 2.8,
         buildingHeightM: preset.defaultFloorCount * 4,
         windowWallRatioPct: 25,
         maxFeederLengthM: Math.max(25, Math.round(Math.sqrt(totalAreaM2) * 1.4)),
@@ -1263,7 +1267,7 @@ function parseIfcText(
       roomName: rawName,
       roomFunctionId: fnPreset.id,
       areaM2: Number(areaM2.toFixed(2)),
-      ceilingHeightM: 3.2,
+      ceilingHeightM: 2.8,
       targetLux: fnPreset.targetLux,
       maxLpdLimit: fnPreset.maxLpd,
       quantity: 1,
@@ -1295,7 +1299,7 @@ function parseIfcText(
         totalAreaM2,
         roofAreaM2: Math.max(20, Math.round(totalAreaM2 / floorCount)),
         floorCount,
-        ceilingHeightM: 3.2,
+        ceilingHeightM: 2.8,
         buildingHeightM,
         windowWallRatioPct: wwr,
         maxFeederLengthM: Math.max(25, Math.round(buildingHeightM + Math.sqrt(totalAreaM2 / floorCount) * 1.4)),
@@ -1425,7 +1429,7 @@ function parseRevitScheduleCsv(
     const ceilingHeightM =
       Number.isFinite(heightRaw) && heightRaw >= 2 && heightRaw <= 15
         ? heightRaw
-        : 3.2;
+        : 2.8;
 
     const fnId = matchRoomFunctionId(roomName, preset.defaultRoomFunctionId);
     const fnPreset =
@@ -1471,7 +1475,7 @@ function parseRevitScheduleCsv(
         totalAreaM2,
         roofAreaM2: Math.max(20, Math.round(totalAreaM2 / floorCount)),
         floorCount,
-        ceilingHeightM: 3.2,
+        ceilingHeightM: 2.8,
         buildingHeightM: floorCount * 4,
         windowWallRatioPct: 25,
         maxFeederLengthM: Math.max(25, Math.round(Math.sqrt(totalAreaM2 / floorCount) * 1.4 + floorCount * 4)),

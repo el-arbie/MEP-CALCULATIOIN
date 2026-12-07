@@ -19,6 +19,8 @@ import type {
   DrainageResult,
   ElectricalInput,
   ElectricalResult,
+  ElevatorInput,
+  ElevatorResult,
   EquipmentScheduleItem,
   FireProtectionInput,
   FireProtectionResult,
@@ -1899,6 +1901,183 @@ export function calculateLowCurrent(params: {
 }
 
 // ============================================================
+// 13. TRANSPORTASI VERTIKAL / LIFT (SNI 03-6573-2001 & PUIL 2020)
+// ============================================================
+export function calculateElevator(input: ElevatorInput): ElevatorResult {
+  const population = Math.max(1, input.populationCount);
+  const nf = Math.max(1, Math.round(input.servedUpperFloors));
+  const floorHeightM = Math.max(2.4, input.floorToFloorHeightM);
+  const travelHeightM = Number((nf * floorHeightM).toFixed(1));
+  const speed = Math.max(0.3, input.ratedSpeedMps);
+  const capacityKg = Math.max(250, input.carCapacityKg);
+
+  // SNI 03-6573-2001: rata-rata berat penumpang = 68 kg/orang; muatan efektif jam sibuk = 80%
+  const nominalPersonsPerCar = Math.max(1, Math.floor(capacityKg / 68));
+  const effectivePersonsPerCar = Number(Math.max(1, nominalPersonsPerCar * 0.8).toFixed(1));
+
+  // Probable stops S & Highest reversal floor H_rev
+  const probableStopsS = Number(
+    (nf * (1 - Math.pow(1 - 1 / nf, effectivePersonsPerCar))).toFixed(2)
+  );
+  let sumPow = 0;
+  for (let j = 1; j < nf; j++) {
+    sumPow += Math.pow(j / nf, effectivePersonsPerCar);
+  }
+  const highestReversalFloorHrev = Number(Math.max(1, nf - sumPow).toFixed(2));
+
+  // Round Trip Time (RTT)
+  const travelTimeSec = (2 * highestReversalFloorHrev * floorHeightM) / speed;
+  const stopDelaySec = speed / 0.8 + 4.2; // akselerasi/deselerasi + buka/tutup pintu
+  const passengerTransferSec = 2.2 * effectivePersonsPerCar;
+  const rawRttSec = 1.1 * (travelTimeSec + (probableStopsS + 1) * stopDelaySec + passengerTransferSec);
+  const roundTripTimeSec = Number(Math.max(15, rawRttSec).toFixed(1));
+
+  // 5-Minute Handling Capacity
+  const unitHandlingCapacity5Min = Number(
+    ((300 * effectivePersonsPerCar) / roundTripTimeSec).toFixed(1)
+  );
+  const requiredHc5Persons = Number(
+    ((population * input.hc5TargetPercent) / 100).toFixed(1)
+  );
+
+  const unitsByCapacity = Math.max(1, Math.ceil(requiredHc5Persons / unitHandlingCapacity5Min));
+  const unitsByWaitingTime = Math.max(
+    1,
+    Math.ceil(roundTripTimeSec / Math.max(15, input.maxWaitingTimeSec))
+  );
+  const recommendedUnitCount = Math.max(1, unitsByCapacity, unitsByWaitingTime);
+
+  const finalUnitCount = input.manualUnitMode
+    ? Math.max(0, Math.round(input.manualUnitCount))
+    : recommendedUnitCount;
+
+  const actualGhcPersons = Number((finalUnitCount * unitHandlingCapacity5Min).toFixed(1));
+  const actualHc5Percent =
+    population > 0 ? Number(((actualGhcPersons / population) * 100).toFixed(1)) : 0;
+  const waitingIntervalSec =
+    finalUnitCount > 0 ? Number((roundTripTimeSec / finalUnitCount).toFixed(1)) : 0;
+
+  const sniStatus: "PASS" | "WARNING" =
+    finalUnitCount > 0 &&
+    actualGhcPersons >= requiredHc5Persons &&
+    waitingIntervalSec <= input.maxWaitingTimeSec
+      ? "PASS"
+      : "WARNING";
+
+  // Daya Mekanis & Listrik Lift (Traksi dengan Counterweight + PUIL 2020 Diversity)
+  const cwRatio =
+    input.driveType === "HYDRAULIC" ? 0 : Math.min(0.6, Math.max(0, input.counterweightBalanceRatio));
+  const driveEff =
+    input.driveType === "GEARLESS_VVVF"
+      ? 0.85
+      : input.driveType === "GEARED_VVVF"
+      ? 0.72
+      : 0.55;
+  const unbalancedKg = capacityKg * (1 - cwRatio);
+  const unitMechanicalKw = Number(((unbalancedKg * 9.81 * speed) / 1000).toFixed(2));
+  const unitMotorKw = Number((unitMechanicalKw / driveEff + 1.0).toFixed(2)); // +1.0 kW kontrol & penerangan kabin
+  const unitRatedKw = pickStandardAtLeast(unitMotorKw, STANDARD_MOTOR_KW);
+
+  const totalInstalledKw = Number((finalUnitCount * unitRatedKw).toFixed(2));
+  const diversityFactor =
+    finalUnitCount <= 1
+      ? 1.0
+      : finalUnitCount === 2
+      ? 0.9
+      : finalUnitCount === 3
+      ? 0.85
+      : finalUnitCount <= 5
+      ? 0.78
+      : 0.72;
+  const totalDemandKw = Number((totalInstalledKw * diversityFactor).toFixed(2));
+  const powerFactor = 0.85;
+  const totalApparentKva = Number((totalDemandKw / powerFactor).toFixed(2));
+  const exactCurrentA =
+    totalApparentKva > 0
+      ? Number(((totalApparentKva * 1000) / (Math.sqrt(3) * 380)).toFixed(1))
+      : 0;
+  const recommendedBreakerA =
+    finalUnitCount > 0 ? pickStandardAtLeast(Math.max(16, exactCurrentA * 1.25), STANDARD_BREAKER_RATINGS_A) : 0;
+
+  const steps: FormulaStep[] = [
+    {
+      label: "1. Kapasitas Penumpang Kabin & Muatan Efektif 80%",
+      formula: "P_nom = floor(C / 68 kg),  P_eff = 0.80 x P_nom",
+      substitution: `floor(${formatInt(capacityKg)} / 68) = ${nominalPersonsPerCar} org -> P_eff = 0.80 x ${nominalPersonsPerCar}`,
+      result: `${nominalPersonsPerCar} org nominal (${effectivePersonsPerCar} org efektif/trip)`,
+      reference: "SNI 03-6573-2001",
+    },
+    {
+      label: "2. Perkiraan Berhenti (S) & Lantai Pembalikan (H_rev)",
+      formula: "S = Nf x [1 - (1 - 1/Nf)^P_eff],  H_rev = Nf - Sum((j/Nf)^P_eff)",
+      substitution: `Nf = ${nf} lt atas lobi, tinggi/lt = ${floorHeightM} m (Travel ${travelHeightM} m)`,
+      result: `S = ${probableStopsS} stops, H_rev = ${highestReversalFloorHrev}`,
+      reference: "SNI 03-6573-2001",
+    },
+    {
+      label: "3. Waktu Perjalanan Bolak-Balik (Round Trip Time / RTT)",
+      formula: "RTT = 1.10 x [ (2 x H_rev x h)/v + (S + 1) x t_stop + 2.2 x P_eff ]",
+      substitution: `v = ${speed} m/s -> 1.10 x [${travelTimeSec.toFixed(1)} + ${(probableStopsS + 1).toFixed(2)} x ${stopDelaySec.toFixed(1)} + ${passengerTransferSec.toFixed(1)}]`,
+      result: `${roundTripTimeSec} detik / siklus`,
+      reference: "SNI 03-6573-2001",
+    },
+    {
+      label: "4. Kebutuhan Jumlah Lift (HC5 & Waktu Tunggu) vs Pilihan Unit",
+      formula: "HC5_req = PB x (%HC5/100); UHC = (300 x P_eff)/RTT; N_auto = max(ceil(HC5_req/UHC), ceil(RTT/W_max))",
+      substitution: `HC5_req = ${requiredHc5Persons} org/5m, UHC = ${unitHandlingCapacity5Min} org/5m | N_cap=${unitsByCapacity}, N_wait=${unitsByWaitingTime}`,
+      result: input.manualUnitMode
+        ? `Manual: ${finalUnitCount} unit (Rek. SNI: ${recommendedUnitCount} unit) | Tunggu = ${waitingIntervalSec} dtk`
+        : `Otomatis SNI: ${finalUnitCount} unit | GHC = ${actualGhcPersons} org/5m (${actualHc5Percent}%), Tunggu = ${waitingIntervalSec} dtk`,
+      reference: "SNI 03-6573-2001",
+    },
+    {
+      label: "5. Daya Motor Traksi per Unit Lift",
+      formula: "P_motor = [ C x (1 - cwRatio) x 9.81 x v / (1000 x eta) ] + 1.0 kW aux",
+      substitution: `[${capacityKg} x (1 - ${cwRatio}) x 9.81 x ${speed} / (1000 x ${driveEff})] + 1.0 = ${unitMotorKw} kW`,
+      result: `Motor Standar ${unitRatedKw} kW / unit`,
+      reference: "SNI 03-6573-2001 & PUIL 2020",
+    },
+    {
+      label: "6. Total Daya Terpasang, Faktor Keserempakan & Arus MDP",
+      formula: "P_demand = N x P_unit x DF_lift; S = P_demand / 0.85; In = S x 1000 / (sqrt(3) x 380)",
+      substitution: `${finalUnitCount} x ${unitRatedKw} kW x DF ${diversityFactor} = ${totalDemandKw} kW -> S = ${totalApparentKva} kVA`,
+      result: `Demand ${totalDemandKw} kW (${totalApparentKva} kVA) | In = ${exactCurrentA} A -> MCCB ${recommendedBreakerA} A`,
+      reference: "PUIL 2020 / SNI 0225:2020",
+    },
+  ];
+
+  return {
+    nominalPersonsPerCar,
+    effectivePersonsPerCar,
+    travelHeightM,
+    probableStopsS,
+    highestReversalFloorHrev,
+    roundTripTimeSec,
+    unitHandlingCapacity5Min,
+    requiredHc5Persons,
+    unitsByCapacity,
+    unitsByWaitingTime,
+    recommendedUnitCount,
+    finalUnitCount,
+    isManualCount: input.manualUnitMode,
+    actualGhcPersons,
+    actualHc5Percent,
+    waitingIntervalSec,
+    sniStatus,
+    unitMechanicalKw,
+    unitMotorKw,
+    unitRatedKw,
+    totalInstalledKw,
+    diversityFactor,
+    totalDemandKw,
+    totalApparentKva,
+    nominalCurrentA: exactCurrentA,
+    recommendedBreakerA,
+    steps,
+  };
+}
+
+// ============================================================
 // EQUIPMENT SCHEDULE GENERATOR FOR EXECUTIVE SUMMARY & PDF
 // ============================================================
 export function buildEquipmentSchedule(params: {
@@ -1913,6 +2092,7 @@ export function buildEquipmentSchedule(params: {
   fire: FireProtectionResult;
   lightningProtection?: LightningProtectionResult;
   lowCurrent?: LowCurrentResult;
+  elevator?: ElevatorResult;
 }): EquipmentScheduleItem[] {
   const {
     lighting,
@@ -1925,6 +2105,7 @@ export function buildEquipmentSchedule(params: {
     fire,
     lightningProtection,
     lowCurrent,
+    elevator,
   } = params;
   const items: EquipmentScheduleItem[] = [
     {
@@ -2038,6 +2219,18 @@ export function buildEquipmentSchedule(params: {
             qty: `${lowCurrent.totalCamerasWithSpare} CCTV / ${lowCurrent.nvr16ChUnits} NVR`,
             capacity: `Amp ${lowCurrent.recommendedAmplifierW} W | ${lowCurrent.pabxSpec}`,
             standardRef: "SNI 03-3985 & Erlang-B / PUIL",
+          },
+        ]
+      : []),
+    ...(elevator && elevator.finalUnitCount > 0
+      ? [
+          {
+            system: "Transportasi Vertikal - Lift (L-15)",
+            tag: "LFT-01",
+            description: `Passenger Elevator (${elevator.isManualCount ? "Input Manual" : "Otomatis SNI"})`,
+            qty: `${elevator.finalUnitCount} unit`,
+            capacity: `${elevator.nominalPersonsPerCar} org | ${elevator.unitRatedKw} kW/unit (Demand ${elevator.totalDemandKw} kW, Tunggu ${elevator.waitingIntervalSec}s)`,
+            standardRef: "SNI 03-6573-2001 & PUIL 2020",
           },
         ]
       : []),

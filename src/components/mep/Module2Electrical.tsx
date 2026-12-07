@@ -37,6 +37,7 @@ interface Module2ElectricalProps {
   syncedLightingKw: number;
   syncedHvacKw: number;
   syncedPumpKw: number;
+  syncedLiftKw: number;
   onChange: (next: ElectricalInput) => void;
 }
 
@@ -46,6 +47,7 @@ export function Module2Electrical({
   syncedLightingKw,
   syncedHvacKw,
   syncedPumpKw,
+  syncedLiftKw,
   onChange,
 }: Module2ElectricalProps) {
   const {
@@ -113,6 +115,17 @@ export function Module2Electrical({
                     }
                   />
                 </label>
+                <label className="flex items-center justify-between">
+                  <span className="text-slate-700">
+                    Tarik Beban Lift Modul L-15 ({formatNum(syncedLiftKw)} kW)
+                  </span>
+                  <Switch
+                    checked={Boolean(value.syncLiftFromMod15)}
+                    onCheckedChange={(checked) =>
+                      setValue("syncLiftFromMod15", checked, { shouldValidate: true })
+                    }
+                  />
+                </label>
               </div>
             </div>
 
@@ -163,8 +176,18 @@ export function Module2Electrical({
                 />
               </FieldRow>
 
-              <FieldRow label="Lift / Eskalator" unit="kW" error={errors.liftLoadKw?.message}>
-                <Input type="number" step="0.5" {...register("liftLoadKw", { valueAsNumber: true })} />
+              <FieldRow
+                label="Lift / Eskalator"
+                unit="kW"
+                badge={value.syncLiftFromMod15 ? "Auto" : undefined}
+                error={errors.liftLoadKw?.message}
+              >
+                <Input
+                  type="number"
+                  step="0.5"
+                  disabled={Boolean(value.syncLiftFromMod15)}
+                  {...register("liftLoadKw", { valueAsNumber: true })}
+                />
               </FieldRow>
 
               <FieldRow label="Utilitas / Lainnya" unit="kW" error={errors.otherLoadKw?.message}>

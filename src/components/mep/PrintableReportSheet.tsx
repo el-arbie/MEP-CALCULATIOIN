@@ -6,6 +6,7 @@ import { PATENTED_MEP_CONSULTANT, summarizeBuildingMasses } from "@/lib/sni/defa
 import type {
   DrainageResult,
   ElectricalResult,
+  ElevatorResult,
   EquipmentScheduleItem,
   FireProtectionResult,
   GlobalProjectConfig,
@@ -31,6 +32,7 @@ interface PrintableReportSheetProps {
   fire: FireProtectionResult;
   lightningProtection: LightningProtectionResult;
   lowCurrent?: LowCurrentResult;
+  elevator?: ElevatorResult;
   schedule: EquipmentScheduleItem[];
 }
 
@@ -48,6 +50,7 @@ export const PrintableReportSheet = forwardRef<HTMLDivElement, PrintableReportSh
       fire,
       lightningProtection,
       lowCurrent,
+      elevator,
       schedule,
     },
     ref
@@ -68,6 +71,16 @@ export const PrintableReportSheet = forwardRef<HTMLDivElement, PrintableReportSh
       { no: 9, kode: "L-09", judul: "PERHITUNGAN BEBAN PENDINGINAN", hasil: `${formatNum(hvac.totalCoolingTr, 1)} TR (${formatNum(hvac.totalCoolingPk, 1)} PK) | ${formatInt(hvac.totalCoolingBtuHr)} BTU/jam` },
       { no: 10, kode: "L-10", judul: "PERHITUNGAN BEBAN PENERANGAN", hasil: `${formatInt(lighting.totalLampCount)} titik | ${formatNum(lighting.totalBuildingLightingKw)} kW | LPD ${formatNum(lighting.lpdWattPerM2)} W/m² (${lighting.sniStatus})` },
       { no: 11, kode: "L-11", judul: "PERHITUNGAN PENANGKAL PETIR", hasil: `Ae = ${formatNum(lightningProtection.equivalentAreaAeM2, 1)} m² | Nd = ${formatNum(lightningProtection.annualStrikeFrequencyNd, 4)}/th | BC ${lightningProtection.recommendedBcCableMm2} mm²` },
+      ...(elevator
+        ? [
+            {
+              no: 12,
+              kode: "L-15",
+              judul: "PERHITUNGAN KEBUTUHAN LIFT (TRANSPORTASI VERTIKAL)",
+              hasil: `${elevator.finalUnitCount} Unit (${elevator.isManualCount ? "Manual" : "Otomatis SNI"}) | ${elevator.nominalPersonsPerCar} Org/kabin | Tunggu ${elevator.waitingIntervalSec}s | Daya ${elevator.totalDemandKw} kW`,
+            },
+          ]
+        : []),
     ];
 
     return (

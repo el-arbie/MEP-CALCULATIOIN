@@ -1,6 +1,7 @@
 import { createDefaultCadBimAnalysis } from "./cadBimImport";
 import {
   BUILDING_TYPOLOGIES,
+  ELEVATOR_SNI_DEFAULTS_BY_TYPOLOGY,
   INDONESIAN_CITIES,
   LAMP_SPECS,
   ROOM_LIGHTING_PRESETS,
@@ -10,9 +11,11 @@ import type {
   BuildingTypologyId,
   DrainageInput,
   ElectricalInput,
+  ElevatorInput,
   FireProtectionInput,
   GlobalProjectConfig,
   HvacInput,
+  ImportedLightingRoom,
   LightingInput,
   LightningProtectionInput,
   PumpInput,
@@ -33,6 +36,7 @@ export interface AllModuleInputs {
   drainage: DrainageInput;
   fire: FireProtectionInput;
   lightningProtection: LightningProtectionInput;
+  elevator?: ElevatorInput;
 }
 
 export function summarizeBuildingMasses(masses: BuildingMassItem[]) {
@@ -66,6 +70,65 @@ export function summarizeBuildingMasses(masses: BuildingMassItem[]) {
     totalPopulation,
     maxFloorCount,
     avgFloorAreaM2,
+  };
+}
+
+/**
+ * Menghitung Luas/Lantai, Jumlah Lantai, dan Luas Atap secara otomatis
+ * dari daftar ruangan hasil import Excel atau ekstraksi CAD/BIM.
+ */
+export function deriveMassGeometryFromRooms(rooms: ImportedLightingRoom[]): {
+  floorAreaM2: number;
+  floorCount: number;
+  roofAreaM2: number;
+  totalAreaM2: number;
+} | null {
+  if (!rooms || rooms.length === 0) return null;
+
+  const floorAreas = new Map<string, number>();
+  let explicitRoofArea = 0;
+
+  for (const r of rooms) {
+    const area = Math.max(0, Number(r.areaM2 || 0)) * Math.max(1, Number(r.quantity || 1));
+    if (area <= 0) continue;
+
+    const rawFloor = (r.floorLabel || "Lantai 1").trim();
+    const normFloor = rawFloor.toLowerCase().replace(/\s+/g, " ");
+    const normRoom = (r.roomName || "").toLowerCase();
+
+    if (/^(?:atap|roof|rooftop|dak\s*atap)$/i.test(normFloor) || /\broof\s*area\b|\bluas\s*atap\b/i.test(normRoom)) {
+      explicitRoofArea += area;
+      continue;
+    }
+
+    floorAreas.set(normFloor, (floorAreas.get(normFloor) ?? 0) + area);
+  }
+
+  if (floorAreas.size === 0 && explicitRoofArea > 0) {
+    const rounded = Math.max(1, Math.round(explicitRoofArea));
+    return {
+      floorAreaM2: rounded,
+      floorCount: 1,
+      roofAreaM2: rounded,
+      totalAreaM2: rounded,
+    };
+  }
+
+  const floorCount = Math.max(1, floorAreas.size);
+  const perFloorValues = Array.from(floorAreas.values());
+  const totalAreaM2 = perFloorValues.reduce((s, v) => s + v, 0);
+  const floorAreaM2 = Math.max(1, Math.round(totalAreaM2 / floorCount));
+  const maxSingleFloor = perFloorValues.length > 0 ? Math.max(...perFloorValues) : floorAreaM2;
+  const roofAreaM2 = Math.max(
+    1,
+    Math.round(explicitRoofArea > 0 ? explicitRoofArea : maxSingleFloor)
+  );
+
+  return {
+    floorAreaM2,
+    floorCount,
+    roofAreaM2,
+    totalAreaM2: Math.round(totalAreaM2),
   };
 }
 
@@ -120,7 +183,7 @@ export function buildDefaultsForTypology(
     floorCount,
     roofAreaM2,
     populationCount: occupantsCount,
-    autoPopulation: true,
+    autoPopulation: false,
     buildingMasses,
     importedRooms: [],
     importedExcelFileName: undefined,
@@ -136,7 +199,7 @@ export function buildDefaultsForTypology(
     maxLpdLimit: preset.defaultMaxLpd,
     lengthM: 10,
     widthM: 8,
-    ceilingHeightM: 3.2,
+    ceilingHeightM: 2.8,
     workPlaneHeightM: 0.75,
     lampTypeId: lamp.id,
     wattPerLamp: lamp.watt,
@@ -192,6 +255,7 @@ export function buildDefaultsForTypology(
     syncLightingFromMod1: true,
     syncHvacFromMod5: true,
     syncPumpFromMod4: true,
+    syncLiftFromMod15: true,
     lightingLoadKw: estLightingKw,
     socketLoadKw: estSocketKw,
     hvacLoadKw: estHvacKw,
@@ -208,7 +272,7 @@ export function buildDefaultsForTypology(
   const hvac: HvacInput = {
     syncLightingFromMod1: true,
     roomAreaM2: zoneArea,
-    ceilingHeightM: 3.2,
+    ceilingHeightM: 2.8,
     outdoorTempC: city.outdoorDesignTempC,
     indoorTempC: preset.indoorDesignTempC,
     glassAreaM2: 18,
@@ -272,6 +336,23 @@ export function buildDefaultsForTypology(
     faultDurationSec: 0.001,
   };
 
+  const elevSni = ELEVATOR_SNI_DEFAULTS_BY_TYPOLOGY[typology];
+  const elevator: ElevatorInput = {
+    syncFromGlobal: true,
+    populationCount: occupantsCount,
+    floorCount,
+    servedUpperFloors: Math.max(1, floorCount - 1),
+    floorToFloorHeightM: 4,
+    carCapacityKg: elevSni.defaultCarCapacityKg,
+    ratedSpeedMps: elevSni.defaultSpeedMps,
+    driveType: floorCount <= 3 && typology === "residential" ? "GEARLESS_VVVF" : "GEARLESS_VVVF",
+    counterweightBalanceRatio: 0.45,
+    hc5TargetPercent: elevSni.hc5TargetPercent,
+    maxWaitingTimeSec: elevSni.maxWaitingTimeSec,
+    manualUnitMode: typology === "residential" && floorCount <= 2,
+    manualUnitCount: typology === "residential" && floorCount <= 2 ? 0 : 2,
+  };
+
   return {
     global,
     lighting,
@@ -283,5 +364,6 @@ export function buildDefaultsForTypology(
     drainage,
     fire,
     lightningProtection,
+    elevator,
   };
 }

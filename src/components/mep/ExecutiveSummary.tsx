@@ -35,6 +35,7 @@ import {
 import type {
   DrainageResult,
   ElectricalResult,
+  ElevatorResult,
   EquipmentScheduleItem,
   FireProtectionResult,
   GlobalProjectConfig,
@@ -61,6 +62,7 @@ interface ExecutiveSummaryProps {
   fire: FireProtectionResult;
   lightningProtection: LightningProtectionResult;
   lowCurrent?: LowCurrentResult;
+  elevator?: ElevatorResult;
   schedule: EquipmentScheduleItem[];
   onExportPdf: () => void;
   onPrintReport: () => void;
@@ -79,6 +81,7 @@ export function ExecutiveSummary({
   fire,
   lightningProtection,
   lowCurrent,
+  elevator,
   schedule,
   onExportPdf,
   onPrintReport,
@@ -173,6 +176,17 @@ export function ExecutiveSummary({
             title: "INSTALASI ARUS LEMAH (FA · TATA SUARA · PABX · CCTV)",
             summary: `${lowCurrent.totalDetectorsWithSpare} Detektor · Amp ${lowCurrent.recommendedAmplifierW}W · ${lowCurrent.pabxSpec} · ${lowCurrent.totalCamerasWithSpare} Cam`,
             tabId: "low_current",
+          },
+        ]
+      : []),
+    ...(elevator
+      ? [
+          {
+            no: 13,
+            code: "L-15",
+            title: "PERHITUNGAN KEBUTUHAN LIFT (TRANSPORTASI VERTIKAL)",
+            summary: `${elevator.finalUnitCount} Unit (${elevator.isManualCount ? "Manual" : "Otomatis SNI"}) · ${elevator.nominalPersonsPerCar} Org · Tunggu ${elevator.waitingIntervalSec}s · ${elevator.totalDemandKw} kW`,
+            tabId: "elevator",
           },
         ]
       : []),

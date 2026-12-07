@@ -7,6 +7,8 @@ import type {
   DrainageResult,
   ElectricalInput,
   ElectricalResult,
+  ElevatorInput,
+  ElevatorResult,
   EquipmentScheduleItem,
   FireProtectionInput,
   FireProtectionResult,
@@ -39,6 +41,7 @@ export interface PdfExportPayload {
   fire: FireProtectionResult;
   lightningProtection: LightningProtectionResult;
   lowCurrent?: LowCurrentResult;
+  elevator?: ElevatorResult;
   schedule: EquipmentScheduleItem[];
   electricalInput?: ElectricalInput;
   waterInput?: WaterSupplyInput;
@@ -48,6 +51,7 @@ export interface PdfExportPayload {
   drainageInput?: DrainageInput;
   fireInput?: FireProtectionInput;
   lightningInput?: LightningProtectionInput;
+  elevatorInput?: ElevatorInput;
 }
 
 type DocWithTable = jsPDF & { lastAutoTable?: { finalY: number } };
@@ -569,6 +573,7 @@ export function exportEngineeringReportPdf(payload: PdfExportPayload) {
     fire,
     lightningProtection,
     lowCurrent,
+    elevator,
     schedule,
     electricalInput,
     waterInput,
@@ -578,6 +583,7 @@ export function exportEngineeringReportPdf(payload: PdfExportPayload) {
     drainageInput,
     fireInput,
     lightningInput,
+    elevatorInput,
   } = payload;
 
   const doc = new jsPDF({
@@ -746,6 +752,16 @@ export function exportEngineeringReportPdf(payload: PdfExportPayload) {
               "Instalasi Arus Lemah (Alarm, EVAC, PABX, CCTV)",
               "SNI 03-3985-2000; NFPA 72; Erlang-B; Perkap 01/2005",
               `${lowCurrent.totalDetectorsWithSpare} Detektor | Amp ${lowCurrent.recommendedAmplifierW}W | ${lowCurrent.pabxSpec} | ${lowCurrent.totalCamerasWithSpare} Cam`,
+            ],
+          ]
+        : []),
+      ...(elevator
+        ? [
+            [
+              "L-15",
+              "Transportasi Vertikal / Kebutuhan Lift",
+              "SNI 03-6573-2001; PUIL 2020 (SNI 0225:2020)",
+              `${elevator.finalUnitCount} Unit (${elevator.isManualCount ? "Manual" : "Auto SNI"}) | ${elevator.nominalPersonsPerCar} Org | HC5 ${elevator.actualHc5Percent}% | ${elevator.totalDemandKw} kW`,
             ],
           ]
         : []),
@@ -1785,6 +1801,35 @@ export function exportEngineeringReportPdf(payload: PdfExportPayload) {
       ]),
       ACCENT_BLUE,
       { 0: { halign: "center", cellWidth: 8 }, 3: { halign: "right" }, 5: { halign: "right" }, 6: { halign: "right" }, 7: { halign: "right" }, 8: { halign: "right" }, 9: { halign: "center" } }
+    );
+  }
+
+  if (elevator) {
+    y = drawAppendixBadgeHeader(
+      lakCtx,
+      "LAMPIRAN 6",
+      "PERHITUNGAN KEBUTUHAN LIFT, KAPASITAS ANGKUT & DAYA (L-15)",
+      "Sistem Transportasi Vertikal dalam Gedung (SNI 03-6573-2001 & PUIL 2020)"
+    );
+    y = renderReportTable(
+      doc,
+      y,
+      ["PARAMETER LIFT", "NILAI / SPESIFIKASI", "KETERANGAN SNI 03-6573-2001"],
+      [
+        ["Mode & Jumlah Unit Lift", `${elevator.finalUnitCount} Unit (${elevator.isManualCount ? "Input Manual Pengguna" : "Otomatis SNI"})`, `Rekomendasi otomatis SNI: ${elevator.recommendedUnitCount} unit`],
+        ["Kapasitas Kabin & Kecepatan", `${formatInt(elevatorInput?.carCapacityKg ?? 1000)} kg (${elevator.nominalPersonsPerCar} org) @ ${elevatorInput?.ratedSpeedMps ?? 1.5} m/s`, `Muatan efektif 80% = ${elevator.effectivePersonsPerCar} org/trip | Penggerak ${elevatorInput?.driveType ?? "GEARLESS_VVVF"}`],
+        ["Trafik 5-Menit & Interval", `HC5 = ${elevator.actualGhcPersons} org (${elevator.actualHc5Percent}%) | Tunggu ${elevator.waitingIntervalSec} dtk`, `RTT = ${elevator.roundTripTimeSec} dtk | Status SNI: ${elevator.sniStatus}`],
+        ["Daya Listrik & Proteksi", `${elevator.unitRatedKw} kW/unit (Demand ${elevator.totalDemandKw} kW / ${elevator.totalApparentKva} kVA)`, `DF = ${elevator.diversityFactor} | In = ${elevator.nominalCurrentA} A | MCCB ${elevator.recommendedBreakerA} A`],
+      ],
+      ACCENT_BLUE,
+      { 0: { cellWidth: 46, fontStyle: "bold" } }
+    );
+    y = renderSectionStepsTable(
+      lakCtx,
+      y,
+      "6.1.",
+      "Rumus & Substitusi Kebutuhan Lift & Daya Motor (L-15)",
+      elevator.steps
     );
   }
 

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useReactToPrint } from "react-to-print";
 import {
   Activity,
+  ArrowUpDown,
   Building2,
   CheckCircle2,
   CloudLightning,
@@ -30,6 +31,7 @@ import {
   buildEquipmentSchedule,
   calculateDrainage,
   calculateElectrical,
+  calculateElevator,
   calculateFireProtection,
   calculateHvac,
   calculateLighting,
@@ -41,6 +43,7 @@ import {
 } from "@/lib/sni/calculations";
 import {
   buildDefaultsForTypology,
+  deriveMassGeometryFromRooms,
   PATENTED_MEP_CONSULTANT,
   summarizeBuildingMasses,
   type AllModuleInputs,
@@ -55,9 +58,14 @@ import {
   saveHistoryEntry,
   type CalculationHistoryEntry,
 } from "@/lib/sni/historyStorage";
-import { BUILDING_TYPOLOGIES, INDONESIAN_CITIES } from "@/lib/sni/presets";
+import {
+  BUILDING_TYPOLOGIES,
+  ELEVATOR_SNI_DEFAULTS_BY_TYPOLOGY,
+  INDONESIAN_CITIES,
+} from "@/lib/sni/presets";
 import type {
   BuildingTypologyId,
+  ElevatorInput,
   GlobalProjectConfig,
   ImportedLightingRoom,
 } from "@/lib/sni/types";
@@ -76,6 +84,7 @@ import { Module8Fire } from "./Module8Fire";
 import { ModuleL01BuildingData } from "./ModuleL01BuildingData";
 import { ModuleL11LightningProtection } from "./ModuleL11LightningProtection";
 import { ModuleL14LowCurrent } from "./ModuleL14LowCurrent";
+import { ModuleL15Elevator } from "./ModuleL15Elevator";
 import { PrintableReportSheet } from "./PrintableReportSheet";
 
 type ModuleTabId =
@@ -94,6 +103,7 @@ type ModuleTabId =
   | "electrical"
   | "fire"
   | "low_current"
+  | "elevator"
   | "history";
 
 const NAV_ITEMS: {
@@ -103,7 +113,7 @@ const NAV_ITEMS: {
   sni: string;
   icon: typeof LayoutDashboard;
 }[] = [
-  { id: "summary", code: "00", label: "Ringkasan & Pengesahan", sni: "Daftar L-01..L-14", icon: LayoutDashboard },
+  { id: "summary", code: "00", label: "Ringkasan & Pengesahan", sni: "Daftar L-01..L-15", icon: LayoutDashboard },
   { id: "history", code: "HS", label: "Histori Perhitungan", sni: "Auto-Save Lokal", icon: History },
   { id: "building", code: "L-01", label: "Data Bangunan", sni: "Massa, Excel & CAD", icon: Building2 },
   { id: "water", code: "L-02", label: "Air Bersih", sni: "SNI 03-7065-2005", icon: Droplets },
@@ -119,6 +129,7 @@ const NAV_ITEMS: {
   { id: "electrical", code: "L-12", label: "Skedul Beban Listrik", sni: "PUIL 2020", icon: Zap },
   { id: "fire", code: "L-13", label: "Proteksi Kebakaran", sni: "SNI 03-1745", icon: Flame },
   { id: "low_current", code: "L-14", label: "Arus Lemah (LAL)", sni: "SNI 03-3985 & CCTV", icon: Radio },
+  { id: "elevator", code: "L-15", label: "Kebutuhan Lift", sni: "SNI 03-6573-2001", icon: ArrowUpDown },
 ];
 
 function synchronizeInputsForRun(
@@ -302,16 +313,39 @@ function synchronizeInputsForRun(
   };
   const hvacRes = calculateHvac(hvac);
 
+  const elevPreset = ELEVATOR_SNI_DEFAULTS_BY_TYPOLOGY[nextGlobal.typology];
+  const baseElevator: ElevatorInput = draft.elevator ?? {
+    syncFromGlobal: true,
+    populationCount: nextGlobal.populationCount,
+    floorCount: stats.maxFloorCount,
+    servedUpperFloors: Math.max(1, stats.maxFloorCount - 1),
+    floorToFloorHeightM: 4,
+    carCapacityKg: elevPreset.defaultCarCapacityKg,
+    ratedSpeedMps: elevPreset.defaultSpeedMps,
+    driveType: "GEARLESS_VVVF",
+    counterweightBalanceRatio: 0.45,
+    hc5TargetPercent: elevPreset.hc5TargetPercent,
+    maxWaitingTimeSec: elevPreset.maxWaitingTimeSec,
+    manualUnitMode: nextGlobal.typology === "residential" && stats.maxFloorCount <= 2,
+    manualUnitCount: nextGlobal.typology === "residential" && stats.maxFloorCount <= 2 ? 0 : 2,
+  };
+  const elevator: ElevatorInput = baseElevator.syncFromGlobal
+    ? {
+        ...baseElevator,
+        populationCount: nextGlobal.populationCount,
+        floorCount: stats.maxFloorCount,
+        servedUpperFloors: Math.max(1, stats.maxFloorCount - 1),
+      }
+    : baseElevator;
+  const elevatorRes = calculateElevator(elevator);
+
   const electricalBase = geometryChanged
     ? {
         ...draft.electrical,
         socketLoadKw: Number(
           ((stats.totalBuildingAreaM2 * preset.socketLoadWPerM2) / 1000).toFixed(1)
         ),
-        liftLoadKw: nextGlobal.buildingMasses.reduce(
-          (sum, m) => sum + (m.floorCount >= 3 ? m.floorCount * 7.5 : 0),
-          0
-        ),
+        liftLoadKw: elevatorRes.totalDemandKw,
         otherLoadKw: Number((stats.totalBuildingAreaM2 * 0.005).toFixed(1)),
       }
     : draft.electrical;
@@ -327,6 +361,10 @@ function synchronizeInputsForRun(
     pumpLoadKw: electricalBase.syncPumpFromMod4
       ? Number(pumpRes.recommendedMotorKw.toFixed(2))
       : electricalBase.pumpLoadKw,
+    liftLoadKw:
+      electricalBase.syncLiftFromMod15 !== false
+        ? elevatorRes.totalDemandKw
+        : electricalBase.liftLoadKw,
   };
 
   const sanitation = draft.sanitation.syncFromWaterMod
@@ -369,6 +407,7 @@ function synchronizeInputsForRun(
     drainage,
     fire,
     lightningProtection,
+    elevator,
   };
 }
 
@@ -421,6 +460,33 @@ function computeAllModulesFromInputs(committedInputs: AllModuleInputs) {
   };
   const hvacResult = calculateHvac(hvacInput);
 
+  const elevPreset = ELEVATOR_SNI_DEFAULTS_BY_TYPOLOGY[committedInputs.global.typology];
+  const baseElevatorInput: ElevatorInput = committedInputs.elevator ?? {
+    syncFromGlobal: true,
+    populationCount: committedInputs.global.populationCount,
+    floorCount: stats.maxFloorCount,
+    servedUpperFloors: Math.max(1, stats.maxFloorCount - 1),
+    floorToFloorHeightM: 4,
+    carCapacityKg: elevPreset.defaultCarCapacityKg,
+    ratedSpeedMps: elevPreset.defaultSpeedMps,
+    driveType: "GEARLESS_VVVF",
+    counterweightBalanceRatio: 0.45,
+    hc5TargetPercent: elevPreset.hc5TargetPercent,
+    maxWaitingTimeSec: elevPreset.maxWaitingTimeSec,
+    manualUnitMode: committedInputs.global.typology === "residential" && stats.maxFloorCount <= 2,
+    manualUnitCount:
+      committedInputs.global.typology === "residential" && stats.maxFloorCount <= 2 ? 0 : 2,
+  };
+  const elevatorInput: ElevatorInput = baseElevatorInput.syncFromGlobal
+    ? {
+        ...baseElevatorInput,
+        populationCount: committedInputs.global.populationCount,
+        floorCount: stats.maxFloorCount,
+        servedUpperFloors: Math.max(1, stats.maxFloorCount - 1),
+      }
+    : baseElevatorInput;
+  const elevatorResult = calculateElevator(elevatorInput);
+
   const electricalInput = {
     ...committedInputs.electrical,
     lightingLoadKw: committedInputs.electrical.syncLightingFromMod1
@@ -432,6 +498,10 @@ function computeAllModulesFromInputs(committedInputs: AllModuleInputs) {
     pumpLoadKw: committedInputs.electrical.syncPumpFromMod4
       ? Number(pumpResult.recommendedMotorKw.toFixed(2))
       : committedInputs.electrical.pumpLoadKw,
+    liftLoadKw:
+      committedInputs.electrical.syncLiftFromMod15 !== false
+        ? elevatorResult.totalDemandKw
+        : committedInputs.electrical.liftLoadKw,
   };
   const cadBim = committedInputs.global.cadBimAnalysis;
   const electricalResult = calculateElectrical(
@@ -495,6 +565,7 @@ function computeAllModulesFromInputs(committedInputs: AllModuleInputs) {
     fire: fireResult,
     lightningProtection: lightningResult,
     lowCurrent: lowCurrentResult,
+    elevator: elevatorResult,
   });
 
   return {
@@ -520,6 +591,8 @@ function computeAllModulesFromInputs(committedInputs: AllModuleInputs) {
     lightningInput,
     lightningResult,
     lowCurrentResult,
+    elevatorInput,
+    elevatorResult,
     schedule,
   };
 }
@@ -688,10 +761,18 @@ export function MepCalcApp() {
   const handleImportRoomsFromModule = useCallback(
     (rooms: ImportedLightingRoom[], fileName?: string) => {
       setDraftInputs((prev) => {
+        const derived = deriveMassGeometryFromRooms(rooms);
         const updatedMasses = prev.global.buildingMasses.map((m, idx) =>
           idx === 0
             ? {
                 ...m,
+                ...(derived
+                  ? {
+                      floorAreaM2: derived.floorAreaM2,
+                      floorCount: derived.floorCount,
+                      roofAreaM2: derived.roofAreaM2,
+                    }
+                  : {}),
                 importedRooms: rooms.map((r, rIdx) => ({
                   ...r,
                   id: `${m.id}-room-${rIdx + 1}`,
@@ -701,12 +782,19 @@ export function MepCalcApp() {
               }
             : m
         );
+        const nextStats = summarizeBuildingMasses(updatedMasses);
         const allRooms = updatedMasses.flatMap((m) => m.importedRooms ?? []);
         return {
           ...prev,
           global: {
             ...prev.global,
             buildingMasses: updatedMasses,
+            floorAreaM2:
+              updatedMasses.length === 1
+                ? updatedMasses[0].floorAreaM2
+                : nextStats.avgFloorAreaM2,
+            floorCount: nextStats.maxFloorCount,
+            roofAreaM2: nextStats.totalRoofAreaM2,
             importedRooms: allRooms,
             importedExcelFileName: fileName,
           },
@@ -806,6 +894,7 @@ export function MepCalcApp() {
       fire: res.fireResult,
       lightningProtection: res.lightningResult,
       lowCurrent: res.lowCurrentResult,
+      elevator: res.elevatorResult,
       schedule: res.schedule,
       electricalInput: res.electricalInput,
       waterInput: res.waterInput,
@@ -815,6 +904,7 @@ export function MepCalcApp() {
       drainageInput: res.drainageInput,
       fireInput: res.fireInput,
       lightningInput: res.lightningInput,
+      elevatorInput: res.elevatorInput,
     });
   }, []);
 
@@ -845,6 +935,7 @@ export function MepCalcApp() {
       fire: computed.fireResult,
       lightningProtection: computed.lightningResult,
       lowCurrent: computed.lowCurrentResult,
+      elevator: computed.elevatorResult,
       schedule: computed.schedule,
       electricalInput: computed.electricalInput,
       waterInput: computed.waterInput,
@@ -854,6 +945,7 @@ export function MepCalcApp() {
       drainageInput: computed.drainageInput,
       fireInput: computed.fireInput,
       lightningInput: computed.lightningInput,
+      elevatorInput: computed.elevatorInput,
     });
   };
 
@@ -1089,6 +1181,7 @@ export function MepCalcApp() {
                 fire={computed.fireResult}
                 lightningProtection={computed.lightningResult}
                 lowCurrent={computed.lowCurrentResult}
+                elevator={computed.elevatorResult}
                 schedule={computed.schedule}
                 onExportPdf={handleExportPdf}
                 onPrintReport={() => handlePrint()}
@@ -1193,6 +1286,7 @@ export function MepCalcApp() {
                 syncedLightingKw={computed.lightingResult.totalBuildingLightingKw}
                 syncedHvacKw={computed.hvacResult.estimatedCompressorElecKw}
                 syncedPumpKw={computed.pumpResult.recommendedMotorKw}
+                syncedLiftKw={computed.elevatorResult.totalDemandKw}
                 onChange={(electrical) => setDraftInputs((prev) => ({ ...prev, electrical }))}
               />
             )}
@@ -1212,6 +1306,16 @@ export function MepCalcApp() {
                 result={computed.lowCurrentResult}
                 cadCeilingHeightM={committedInputs.global.cadBimAnalysis?.metrics.ceilingHeightM}
                 cadEnabled={committedInputs.global.cadBimAnalysis?.enabled}
+              />
+            )}
+
+            {activeTab === "elevator" && (
+              <ModuleL15Elevator
+                value={draftInputs.elevator ?? computed.elevatorInput}
+                result={computed.elevatorResult}
+                syncedPopulationCount={draftInputs.global.populationCount}
+                syncedFloorCount={computed.stats.maxFloorCount}
+                onChange={(elevator) => setDraftInputs((prev) => ({ ...prev, elevator }))}
               />
             )}
 
@@ -1251,6 +1355,7 @@ export function MepCalcApp() {
           fire={computed.fireResult}
           lightningProtection={computed.lightningResult}
           lowCurrent={computed.lowCurrentResult}
+          elevator={computed.elevatorResult}
           schedule={computed.schedule}
         />
       </div>
