@@ -21,6 +21,7 @@ import {
   Printer,
   Radio,
   Snowflake,
+  Sun,
   Waves,
   Zap,
 } from "lucide-react";
@@ -36,11 +37,13 @@ import {
   calculateLighting,
   calculateLightningProtection,
   calculateLowCurrent,
+  calculateOttv,
   calculatePump,
   calculateSanitation,
   calculateWaterSupply,
 } from "@/lib/sni/calculations";
 import {
+  buildDefaultOttvInput,
   buildDefaultsForTypology,
   deriveMassGeometryFromRooms,
   PATENTED_MEP_CONSULTANT,
@@ -68,6 +71,7 @@ import type {
   ElevatorInput,
   GlobalProjectConfig,
   ImportedLightingRoom,
+  OttvInput,
 } from "@/lib/sni/types";
 import { cn, formatNum } from "@/lib/utils";
 import { ExecutiveSummary } from "./ExecutiveSummary";
@@ -86,6 +90,7 @@ import { ModuleL01BuildingData } from "./ModuleL01BuildingData";
 import { ModuleL11LightningProtection } from "./ModuleL11LightningProtection";
 import { ModuleL14LowCurrent } from "./ModuleL14LowCurrent";
 import { ModuleL15Elevator } from "./ModuleL15Elevator";
+import { ModuleL16Ottv } from "./ModuleL16Ottv";
 import { PrintableReportSheet } from "./PrintableReportSheet";
 
 type ModuleTabId =
@@ -105,6 +110,7 @@ type ModuleTabId =
   | "fire"
   | "low_current"
   | "elevator"
+  | "ottv"
   | "history";
 
 const NAV_ITEMS: {
@@ -114,7 +120,7 @@ const NAV_ITEMS: {
   sni: string;
   icon: typeof LayoutDashboard;
 }[] = [
-  { id: "summary", code: "00", label: "Ringkasan & Pengesahan", sni: "Daftar L-01..L-15", icon: LayoutDashboard },
+  { id: "summary", code: "00", label: "Ringkasan & Pengesahan", sni: "Daftar L-01..L-16", icon: LayoutDashboard },
   { id: "history", code: "HS", label: "Histori Perhitungan", sni: "Auto-Save Lokal", icon: History },
   { id: "building", code: "L-01", label: "Data Bangunan", sni: "Massa, Excel & CAD", icon: Building2 },
   { id: "water", code: "L-02", label: "Air Bersih", sni: "SNI 03-7065-2005", icon: Droplets },
@@ -131,6 +137,7 @@ const NAV_ITEMS: {
   { id: "fire", code: "L-13", label: "Proteksi Kebakaran", sni: "SNI 03-1745", icon: Flame },
   { id: "low_current", code: "L-14", label: "Arus Lemah (LAL)", sni: "SNI 03-3985 & CCTV", icon: Radio },
   { id: "elevator", code: "L-15", label: "Kebutuhan Lift", sni: "SNI 03-6573-2001", icon: ArrowUpDown },
+  { id: "ottv", code: "L-16", label: "OTTV Selubung", sni: "SNI 6389:2020", icon: Sun },
 ];
 
 function synchronizeInputsForRun(
@@ -396,6 +403,32 @@ function synchronizeInputsForRun(
       }
     : draft.lightningProtection;
 
+  const effWwrPct = cad?.enabled ? cad.metrics.windowWallRatioPct : 30;
+  const baseOttv =
+    draft.ottv ??
+    buildDefaultOttvInput(
+      stats.avgFloorAreaM2,
+      stats.maxFloorCount,
+      effWwrPct,
+      effBuildingHeightM
+    );
+  const ottv: OttvInput =
+    baseOttv.syncFromGlobal && (geometryChanged || !draft.ottv)
+      ? buildDefaultOttvInput(
+          stats.avgFloorAreaM2,
+          stats.maxFloorCount,
+          cad?.enabled
+            ? cad.metrics.windowWallRatioPct
+            : baseOttv.facades.length > 0
+            ? (baseOttv.facades.reduce((s, f) => s + f.windowAreaM2, 0) /
+                Math.max(1, baseOttv.facades.reduce((s, f) => s + f.grossWallAreaM2, 0))) *
+              100
+            : 30,
+          effBuildingHeightM,
+          baseOttv
+        )
+      : baseOttv;
+
   return {
     ...draft,
     global: nextGlobal,
@@ -409,6 +442,7 @@ function synchronizeInputsForRun(
     fire,
     lightningProtection,
     elevator,
+    ottv,
   };
 }
 
@@ -569,6 +603,16 @@ function computeAllModulesFromInputs(committedInputs: AllModuleInputs) {
     elevator: elevatorResult,
   });
 
+  const ottvInput: OttvInput =
+    committedInputs.ottv ??
+    buildDefaultOttvInput(
+      stats.avgFloorAreaM2,
+      stats.maxFloorCount,
+      cadBim?.enabled ? cadBim.metrics.windowWallRatioPct : 30,
+      cadBim?.enabled ? cadBim.metrics.buildingHeightM : stats.maxFloorCount * 4
+    );
+  const ottvResult = calculateOttv(ottvInput);
+
   return {
     stats,
     approxLengthM,
@@ -594,6 +638,8 @@ function computeAllModulesFromInputs(committedInputs: AllModuleInputs) {
     lowCurrentResult,
     elevatorInput,
     elevatorResult,
+    ottvInput,
+    ottvResult,
     schedule,
   };
 }
@@ -895,6 +941,7 @@ export function MepCalcApp() {
       lightningProtection: res.lightningResult,
       lowCurrent: res.lowCurrentResult,
       elevator: res.elevatorResult,
+      ottv: res.ottvResult,
       schedule: res.schedule,
       electricalInput: res.electricalInput,
       waterInput: res.waterInput,
@@ -905,6 +952,7 @@ export function MepCalcApp() {
       fireInput: res.fireInput,
       lightningInput: res.lightningInput,
       elevatorInput: res.elevatorInput,
+      ottvInput: res.ottvInput,
     }),
     []
   );
@@ -1191,6 +1239,7 @@ export function MepCalcApp() {
                 lightningProtection={computed.lightningResult}
                 lowCurrent={computed.lowCurrentResult}
                 elevator={computed.elevatorResult}
+                ottv={computed.ottvResult}
                 schedule={computed.schedule}
                 onExportPdf={handleExportPdf}
                 onExportWord={handleExportWord}
@@ -1329,6 +1378,21 @@ export function MepCalcApp() {
               />
             )}
 
+            {activeTab === "ottv" && (
+              <ModuleL16Ottv
+                value={draftInputs.ottv ?? computed.ottvInput}
+                result={computed.ottvResult}
+                syncedFloorAreaM2={computed.stats.avgFloorAreaM2}
+                syncedFloorCount={computed.stats.maxFloorCount}
+                syncedWwrPct={
+                  draftInputs.global.cadBimAnalysis?.enabled
+                    ? draftInputs.global.cadBimAnalysis.metrics.windowWallRatioPct
+                    : computed.ottvResult.averageWwrPercent
+                }
+                onChange={(ottv) => setDraftInputs((prev) => ({ ...prev, ottv }))}
+              />
+            )}
+
             {activeTab === "history" && (
               <HistoryPanel
                 entries={historyEntries}
@@ -1367,6 +1431,7 @@ export function MepCalcApp() {
           lightningProtection={computed.lightningResult}
           lowCurrent={computed.lowCurrentResult}
           elevator={computed.elevatorResult}
+          ottv={computed.ottvResult}
           schedule={computed.schedule}
         />
       </div>

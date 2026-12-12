@@ -428,6 +428,7 @@ export function createEngineeringReportDocument(payload: PdfExportPayload): Docu
     lightningProtection,
     lowCurrent,
     elevator,
+    ottv,
     schedule,
     electricalInput,
     waterInput,
@@ -438,6 +439,7 @@ export function createEngineeringReportDocument(payload: PdfExportPayload): Docu
     fireInput,
     lightningInput,
     elevatorInput,
+    ottvInput,
   } = payload;
 
   const consultantName = PATENTED_MEP_CONSULTANT;
@@ -568,6 +570,16 @@ export function createEngineeringReportDocument(payload: PdfExportPayload): Docu
                 "Transportasi Vertikal / Kebutuhan Lift",
                 "SNI 03-6573-2001; PUIL 2020 (SNI 0225:2020)",
                 `${elevator.finalUnitCount} Unit (${elevator.isManualCount ? "Manual" : "Auto SNI"}) | ${elevator.nominalPersonsPerCar} Org | HC5 ${elevator.actualHc5Percent}% | ${elevator.totalDemandKw} kW`,
+              ],
+            ]
+          : []),
+        ...(ottv
+          ? [
+              [
+                "L-16",
+                "Audit OTTV Selubung Bangunan",
+                "SNI 6389:2020 (Batas Maks ≤ 35 W/m²)",
+                `OTTV ${formatNum(ottv.overallOttvWm2, 2)} W/m² (${ottv.sniStatus}) | WWR ${formatNum(ottv.averageWwrPercent, 1)}% | Fasad ${formatInt(ottv.totalFacadeAreaM2)} m²`,
               ],
             ]
           : []),
@@ -732,6 +744,63 @@ export function createEngineeringReportDocument(payload: PdfExportPayload): Docu
         }
       ),
       pSpacer(5)
+    );
+  }
+
+  if (ottv) {
+    children.push(
+      ...pAppendixHeader(
+        "LAMPIRAN 2 (TUG)",
+        "AUDIT OTTV SELUBUNG BANGUNAN (L-16 · SNI 6389:2020)",
+        "Overall Thermal Transfer Value (Batas Maksimum Konservasi Energi ≤ 35,0 W/m²)"
+      ),
+      pBody(
+        `Parameter material: α = ${formatNum(ottvInput?.wallAbsorptanceAlpha ?? 0.3, 2)}, Uw = ${formatNum(ottvInput?.wallUValueWm2K ?? 2.76, 2)} W/m²K (TDEk = ${formatNum(ottvInput?.tdEkK ?? 12, 0)} K), Uf = ${formatNum(ottvInput?.windowUValueWm2K ?? 3.8, 2)} W/m²K (ΔT = ${formatNum(ottvInput?.deltaTK ?? 5, 1)} K), SHF = ${formatNum(ottvInput?.externalShadingFactor ?? 0.85, 2)}. Total luas selubung = ${formatInt(ottv.totalFacadeAreaM2)} m² (WWR ${formatNum(ottv.averageWwrPercent, 1)}%) → OTTV Total = ${formatNum(ottv.overallOttvWm2, 2)} W/m² (${ottv.sniStatus === "PASS" ? "MEMENUHI ≤ 35 W/m²" : "MELEBIHI > 35 W/m²"}).`
+      ),
+      buildStyledTable(
+        ["ORIENTASI", "SF (W/m²)", "Ao (m²)", "KACA (m²)", "WWR", "Qw (W/m²)", "Qf (W/m²)", "Qs (W/m²)", "OTTV SISI"],
+        [
+          ...ottv.facades.map((f) => [
+            f.orientationLabel,
+            f.solarFactorSf,
+            formatInt(f.grossWallAreaM2),
+            formatInt(f.windowAreaM2),
+            `${formatNum(f.wwr * 100, 1)}%`,
+            formatNum(f.wallConductionWm2, 2),
+            formatNum(f.fenConductionWm2, 2),
+            formatNum(f.solarRadiationWm2, 2),
+            `${formatNum(f.ottvWm2, 2)} W/m²`,
+          ]),
+          [
+            "TOTAL TERTIMBANG",
+            "-",
+            formatInt(ottv.totalFacadeAreaM2),
+            formatInt(ottv.totalWindowAreaM2),
+            `${formatNum(ottv.averageWwrPercent, 1)}%`,
+            formatNum(ottv.weightedWallConductionWm2, 2),
+            formatNum(ottv.weightedFenConductionWm2, 2),
+            formatNum(ottv.weightedSolarRadiationWm2, 2),
+            `${formatNum(ottv.overallOttvWm2, 2)} (${ottv.sniStatus})`,
+          ],
+        ],
+        {
+          headerFillHex: ACCENT_BLUE_HEX,
+          colWidthsPct: [16, 9, 10, 10, 9, 10, 10, 11, 15],
+          alignments: [
+            AlignmentType.LEFT,
+            AlignmentType.RIGHT,
+            AlignmentType.RIGHT,
+            AlignmentType.RIGHT,
+            AlignmentType.RIGHT,
+            AlignmentType.RIGHT,
+            AlignmentType.RIGHT,
+            AlignmentType.RIGHT,
+            AlignmentType.RIGHT,
+          ],
+        }
+      ),
+      pSpacer(4),
+      ...buildStepsBlock("2.1.", "Rumus & Substitusi Perhitungan OTTV Selubung (SNI 6389:2020)", ottv.steps)
     );
   }
 

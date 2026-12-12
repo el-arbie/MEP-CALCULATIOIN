@@ -20,6 +20,8 @@ import type {
   LightningProtectionInput,
   LightningProtectionResult,
   LowCurrentResult,
+  OttvInput,
+  OttvResult,
   PumpInput,
   PumpResult,
   SanitationInput,
@@ -42,6 +44,7 @@ export interface PdfExportPayload {
   lightningProtection: LightningProtectionResult;
   lowCurrent?: LowCurrentResult;
   elevator?: ElevatorResult;
+  ottv?: OttvResult;
   schedule: EquipmentScheduleItem[];
   electricalInput?: ElectricalInput;
   waterInput?: WaterSupplyInput;
@@ -52,6 +55,7 @@ export interface PdfExportPayload {
   fireInput?: FireProtectionInput;
   lightningInput?: LightningProtectionInput;
   elevatorInput?: ElevatorInput;
+  ottvInput?: OttvInput;
 }
 
 type DocWithTable = jsPDF & { lastAutoTable?: { finalY: number } };
@@ -574,6 +578,7 @@ export function exportEngineeringReportPdf(payload: PdfExportPayload) {
     lightningProtection,
     lowCurrent,
     elevator,
+    ottv,
     schedule,
     electricalInput,
     waterInput,
@@ -584,6 +589,7 @@ export function exportEngineeringReportPdf(payload: PdfExportPayload) {
     fireInput,
     lightningInput,
     elevatorInput,
+    ottvInput,
   } = payload;
 
   const doc = new jsPDF({
@@ -762,6 +768,16 @@ export function exportEngineeringReportPdf(payload: PdfExportPayload) {
               "Transportasi Vertikal / Kebutuhan Lift",
               "SNI 03-6573-2001; PUIL 2020 (SNI 0225:2020)",
               `${elevator.finalUnitCount} Unit (${elevator.isManualCount ? "Manual" : "Auto SNI"}) | ${elevator.nominalPersonsPerCar} Org | HC5 ${elevator.actualHc5Percent}% | ${elevator.totalDemandKw} kW`,
+            ],
+          ]
+        : []),
+      ...(ottv
+        ? [
+            [
+              "L-16",
+              "Audit OTTV Selubung Bangunan",
+              "SNI 6389:2020 (Batas Maks <= 35 W/m2)",
+              `OTTV ${formatNum(ottv.overallOttvWm2, 2)} W/m2 (${ottv.sniStatus}) | WWR ${formatNum(ottv.averageWwrPercent, 1)}% | Fasad ${formatInt(ottv.totalFacadeAreaM2)} m2`,
             ],
           ]
         : []),
@@ -1034,6 +1050,9 @@ export function exportEngineeringReportPdf(payload: PdfExportPayload) {
 
   renderTocPage(doc, tugTocPage, tugToc, [
     { code: "Lampiran 1", desc: "Perhitungan Air Conditioning / Cooling Load (L-09) & Rekap Ruangan" },
+    ...(ottv
+      ? [{ code: "Lampiran 2", desc: "Perhitungan OTTV Selubung Bangunan (L-16) [SNI 6389:2020]" }]
+      : []),
   ]);
 
   // LAMPIRAN TUG
@@ -1098,6 +1117,69 @@ export function exportEngineeringReportPdf(payload: PdfExportPayload) {
         7: { halign: "right" },
         8: { halign: "right" },
       }
+    );
+  }
+
+  if (ottv) {
+    y = drawAppendixBadgeHeader(
+      tugCtx,
+      "LAMPIRAN 2",
+      "AUDIT OTTV SELUBUNG BANGUNAN (L-16 · SNI 6389:2020)",
+      "Overall Thermal Transfer Value (Batas Maksimum Konservasi Energi <= 35,0 W/m2)"
+    );
+    y = drawBodyParagraph(
+      tugCtx,
+      y,
+      `Parameter desain material: Absorbtansi permukaan alpha = ${formatNum(ottvInput?.wallAbsorptanceAlpha ?? 0.3, 2)}, Transmitans dinding masif Uw = ${formatNum(ottvInput?.wallUValueWm2K ?? 2.76, 2)} W/m2K (TDEk = ${formatNum(ottvInput?.tdEkK ?? 12, 0)} K), Transmitans kaca Uf = ${formatNum(ottvInput?.windowUValueWm2K ?? 3.8, 2)} W/m2K (Delta T = ${formatNum(ottvInput?.deltaTK ?? 5, 1)} K), dan faktor peneduh eksternal SHF = ${formatNum(ottvInput?.externalShadingFactor ?? 0.85, 2)}. Total luas selubung = ${formatInt(ottv.totalFacadeAreaM2)} m2 (WWR rata-rata ${formatNum(ottv.averageWwrPercent, 1)}%) -> OTTV Total = ${formatNum(ottv.overallOttvWm2, 2)} W/m2 (${ottv.sniStatus === "PASS" ? "MEMENUHI <= 35 W/m2" : "MELEBIHI > 35 W/m2"}).`,
+      18
+    );
+    y = renderReportTable(
+      doc,
+      y,
+      ["ORIENTASI", "SF (W/m2)", "AO (m2)", "KACA (m2)", "WWR", "QW (W/m2)", "QF (W/m2)", "QS (W/m2)", "OTTV SISI"],
+      [
+        ...ottv.facades.map((f) => [
+          f.orientationLabel,
+          f.solarFactorSf,
+          formatInt(f.grossWallAreaM2),
+          formatInt(f.windowAreaM2),
+          `${formatNum(f.wwr * 100, 1)}%`,
+          formatNum(f.wallConductionWm2, 2),
+          formatNum(f.fenConductionWm2, 2),
+          formatNum(f.solarRadiationWm2, 2),
+          `${formatNum(f.ottvWm2, 2)} W/m2`,
+        ]),
+        [
+          "TOTAL TERTIMBANG",
+          "-",
+          formatInt(ottv.totalFacadeAreaM2),
+          formatInt(ottv.totalWindowAreaM2),
+          `${formatNum(ottv.averageWwrPercent, 1)}%`,
+          formatNum(ottv.weightedWallConductionWm2, 2),
+          formatNum(ottv.weightedFenConductionWm2, 2),
+          formatNum(ottv.weightedSolarRadiationWm2, 2),
+          `${formatNum(ottv.overallOttvWm2, 2)} (${ottv.sniStatus})`,
+        ],
+      ],
+      ACCENT_BLUE,
+      {
+        0: { fontStyle: "bold" },
+        1: { halign: "right" },
+        2: { halign: "right" },
+        3: { halign: "right" },
+        4: { halign: "right" },
+        5: { halign: "right" },
+        6: { halign: "right" },
+        7: { halign: "right" },
+        8: { halign: "right", fontStyle: "bold" },
+      }
+    );
+    y = renderSectionStepsTable(
+      tugCtx,
+      y,
+      "2.1.",
+      "Rumus & Substitusi Perhitungan OTTV Selubung (SNI 6389:2020)",
+      ottv.steps
     );
   }
 

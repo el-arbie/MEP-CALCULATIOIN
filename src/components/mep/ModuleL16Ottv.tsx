@@ -402,29 +402,30 @@ export function ModuleL16Ottv({
                 label="OTTV Total Gedung"
                 value={formatNum(result.overallOttvWm2, 2)}
                 unit="W/m²"
-                tone={result.sniStatus === "PASS" ? "emerald" : "rose"}
-                subvalue={`Batas ≤ ${result.maxLimitWm2} (${result.marginWm2 >= 0 ? `sisa -${formatNum(result.marginWm2, 2)}` : `lebih +${formatNum(Math.abs(result.marginWm2), 2)}`})`}
+                highlight
+                statusBadge={{
+                  label: result.sniStatus === "PASS" ? "PASS" : "> 35 W/m²",
+                  variant: result.sniStatus === "PASS" ? "success" : "destructive",
+                }}
+                subtext={`Batas ≤ ${result.maxLimitWm2} (${result.marginWm2 >= 0 ? `sisa -${formatNum(result.marginWm2, 2)}` : `lebih +${formatNum(Math.abs(result.marginWm2), 2)}`})`}
               />
               <MetricBox
                 label="Total Luas Selubung"
                 value={formatInt(result.totalFacadeAreaM2)}
                 unit="m²"
-                tone="sky"
-                subvalue={`Masif ${formatInt(result.totalOpaqueWallAreaM2)} + Kaca ${formatInt(result.totalWindowAreaM2)} m²`}
+                subtext={`Masif ${formatInt(result.totalOpaqueWallAreaM2)} + Kaca ${formatInt(result.totalWindowAreaM2)} m²`}
               />
               <MetricBox
                 label="Rasio Kaca (WWR)"
                 value={formatNum(result.averageWwrPercent, 1)}
                 unit="%"
-                tone="slate"
-                subvalue={`${result.facades.length} sisi orientasi`}
+                subtext={`${result.facades.length} sisi orientasi`}
               />
               <MetricBox
                 label="Beban Radiasi Surya"
                 value={formatNum(result.weightedSolarRadiationWm2, 2)}
                 unit="W/m²"
-                tone="amber"
-                subvalue={`Qw ${formatNum(result.weightedWallConductionWm2, 1)} + Qf ${formatNum(result.weightedFenConductionWm2, 1)}`}
+                subtext={`Qw ${formatNum(result.weightedWallConductionWm2, 1)} + Qf ${formatNum(result.weightedFenConductionWm2, 1)}`}
               />
             </div>
 
@@ -689,6 +690,7 @@ export function ModuleL16Ottv({
 
       <FormulaStepsAccordion
         title="Rincian Rumus & Substitusi Perhitungan OTTV Selubung Bangunan (L-16 · SNI 6389:2020)"
+        sniRefs={["SNI 6389:2020", "OTTV ≤ 35 W/m²"]}
         steps={result.steps}
       />
     </div>
