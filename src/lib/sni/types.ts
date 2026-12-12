@@ -108,11 +108,36 @@ export interface CadBimAnalysisConfig {
   metrics: CadBimExtractedMetrics;
 }
 
+export type HistoricalRainfallMode =
+  | "MONONOBE_5MIN"
+  | "MONONOBE_15MIN"
+  | "MONONOBE_60MIN"
+  | "SNI_MIN_100"
+  | "HOURLY_ERA5";
+
+export type HistoricalStatBasis = "EXTREME_MAX" | "ANNUAL_AVG";
+
+export interface HistoricalYearSummary {
+  year: number;
+  daysAnalyzed: number;
+  annualRainfallMm: number;
+  maxDailyRainfallMm: number;
+  maxDailyDate?: string;
+  maxHourlyRainfallMmHr: number;
+  mononobe5MinMmHr: number;
+  mononobe15MinMmHr: number;
+  mononobe60MinMmHr: number;
+  maxOutdoorTempC: number;
+  maxTempDate?: string;
+}
+
 export interface HistoricalClimateData {
   source: string;
   cityId: string;
   cityName: string;
   year: number;
+  startYear?: number;
+  endYear?: number;
   latitude: number;
   longitude: number;
   daysAnalyzed: number;
@@ -126,6 +151,12 @@ export interface HistoricalClimateData {
   maxOutdoorTempC: number;
   maxTempDate?: string;
   fetchedAtIso: string;
+  yearlyBreakdown?: HistoricalYearSummary[];
+  selectedYears?: number[];
+  statBasis?: HistoricalStatBasis;
+  rainfallMode?: HistoricalRainfallMode;
+  useRainfallData?: boolean;
+  useTemperatureData?: boolean;
 }
 
 export interface GlobalProjectConfig {

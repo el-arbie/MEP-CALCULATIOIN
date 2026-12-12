@@ -199,8 +199,10 @@ function synchronizeInputsForRun(
     cad?.enabled !== prevGlobal.cadBimAnalysis?.enabled;
   const cityChanged = !prevGlobal || nextGlobal.cityId !== prevGlobal.cityId;
   const climateUpdated =
-    Boolean(nextGlobal.historicalClimate) &&
-    nextGlobal.historicalClimate?.fetchedAtIso !== prevGlobal?.historicalClimate?.fetchedAtIso;
+    nextGlobal.historicalClimate?.fetchedAtIso !== prevGlobal?.historicalClimate?.fetchedAtIso ||
+    nextGlobal.historicalClimate?.useTemperatureData !==
+      prevGlobal?.historicalClimate?.useTemperatureData ||
+    nextGlobal.historicalClimate?.maxOutdoorTempC !== prevGlobal?.historicalClimate?.maxOutdoorTempC;
   const roomsChanged =
     !prevGlobal ||
     JSON.stringify(nextGlobal.importedRooms) !== JSON.stringify(prevGlobal.importedRooms);
@@ -208,7 +210,8 @@ function synchronizeInputsForRun(
   const city =
     INDONESIAN_CITIES.find((c) => c.id === nextGlobal.cityId) ?? INDONESIAN_CITIES[0];
   const activeOutdoorTempC =
-    nextGlobal.historicalClimate?.cityId === nextGlobal.cityId
+    nextGlobal.historicalClimate?.cityId === nextGlobal.cityId &&
+    nextGlobal.historicalClimate.useTemperatureData !== false
       ? nextGlobal.historicalClimate.maxOutdoorTempC
       : city.outdoorDesignTempC;
 
@@ -778,12 +781,17 @@ export function MepCalcApp() {
 
   const handleGlobalChange = useCallback((nextGlobal: GlobalProjectConfig) => {
     setDraftInputs((prev) => {
-      const climateJustFetched =
-        nextGlobal.historicalClimate?.fetchedAtIso !== prev.global.historicalClimate?.fetchedAtIso;
+      const climateSelectionChanged =
+        nextGlobal.historicalClimate?.fetchedAtIso !== prev.global.historicalClimate?.fetchedAtIso ||
+        nextGlobal.historicalClimate?.useTemperatureData !==
+          prev.global.historicalClimate?.useTemperatureData ||
+        nextGlobal.historicalClimate?.maxOutdoorTempC !==
+          prev.global.historicalClimate?.maxOutdoorTempC;
       const nextCity =
         INDONESIAN_CITIES.find((c) => c.id === nextGlobal.cityId) ?? INDONESIAN_CITIES[0];
       const nextOutdoorTemp =
-        nextGlobal.historicalClimate?.cityId === nextGlobal.cityId
+        nextGlobal.historicalClimate?.cityId === nextGlobal.cityId &&
+        nextGlobal.historicalClimate.useTemperatureData !== false
           ? nextGlobal.historicalClimate.maxOutdoorTempC
           : nextCity.outdoorDesignTempC;
 
@@ -798,7 +806,7 @@ export function MepCalcApp() {
           importedRooms: nextGlobal.importedRooms,
         },
         hvac:
-          climateJustFetched || nextGlobal.cityId !== prev.global.cityId
+          climateSelectionChanged || nextGlobal.cityId !== prev.global.cityId
             ? { ...prev.hvac, outdoorTempC: nextOutdoorTemp }
             : prev.hvac,
       };

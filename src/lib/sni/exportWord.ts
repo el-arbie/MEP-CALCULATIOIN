@@ -810,9 +810,17 @@ export function createEngineeringReportDocument(payload: PdfExportPayload): Docu
   const occupants = waterInput?.occupantsCount ?? stats.totalPopulation;
   const unitL = waterInput?.unitConsumptionLiters ?? typology?.waterDemandLPerCapita ?? 50;
   const lossPct = waterInput?.lossFactorPercent ?? 20;
-  const rainSourceNote = global.historicalClimate
-    ? ` (sumber historis Open-Meteo ERA5 tahun ${global.historicalClimate.year}: hujan tahunan ${formatNum(global.historicalClimate.annualRainfallMm, 1)} mm/thn, R24 maks ${formatNum(global.historicalClimate.maxDailyRainfallMm, 1)} mm/hr)`
-    : "";
+  const hc = global.historicalClimate;
+  const rainSourceNote =
+    hc && hc.useRainfallData !== false
+      ? ` (sumber historis Open-Meteo ERA5 ${
+          hc.startYear && hc.endYear && hc.startYear !== hc.endYear
+            ? `${hc.startYear}–${hc.endYear}, ${hc.selectedYears?.length ?? 10} thn dipilih`
+            : `tahun ${hc.year}`
+        }: rerata tahunan ${formatNum(hc.annualRainfallMm, 1)} mm/thn, R24 ${
+          hc.statBasis === "ANNUAL_AVG" ? "rerata" : "maks"
+        } ${formatNum(hc.maxDailyRainfallMm, 1)} mm/hr)`
+      : "";
 
   children.push(
     ...pSubCover(global.projectName, coverLocation, "PLAMBING, DRAINASE & SANITASI", consultantName, monthYearLabel),

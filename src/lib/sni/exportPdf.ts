@@ -1288,9 +1288,17 @@ export function exportEngineeringReportPdf(payload: PdfExportPayload) {
   );
 
   y = drawSubSectionHeading(sdpCtx, y, "2.3.4.", "Sistem Air Hujan", sdpToc);
-  const rainSourceNote = global.historicalClimate
-    ? ` (sumber historis Open-Meteo ERA5 tahun ${global.historicalClimate.year}: hujan tahunan ${formatNum(global.historicalClimate.annualRainfallMm, 1)} mm/thn, R24 maks ${formatNum(global.historicalClimate.maxDailyRainfallMm, 1)} mm/hr)`
-    : "";
+  const hc = global.historicalClimate;
+  const rainSourceNote =
+    hc && hc.useRainfallData !== false
+      ? ` (sumber historis Open-Meteo ERA5 ${
+          hc.startYear && hc.endYear && hc.startYear !== hc.endYear
+            ? `${hc.startYear}-${hc.endYear}, ${hc.selectedYears?.length ?? 10} thn dipilih`
+            : `tahun ${hc.year}`
+        }: rerata tahunan ${formatNum(hc.annualRainfallMm, 1)} mm/thn, R24 ${
+          hc.statBasis === "ANNUAL_AVG" ? "rerata" : "maks"
+        } ${formatNum(hc.maxDailyRainfallMm, 1)} mm/hr)`
+      : "";
   y = drawBodyParagraph(
     sdpCtx,
     y,

@@ -57,8 +57,15 @@ import type {
   CadBimAnalysisConfig,
   CadBimExtractedMetrics,
   GlobalProjectConfig,
+  HistoricalClimateData,
+  HistoricalRainfallMode,
+  HistoricalStatBasis,
 } from "@/lib/sni/types";
-import { fetchPreviousYearClimateForCity } from "@/lib/sni/weatherArchive";
+import {
+  fetchPreviousYearClimateForCity,
+  getSelectedRainfallIntensityMmHr,
+  summarizeSelectedHistoricalClimate,
+} from "@/lib/sni/weatherArchive";
 import { formatInt, formatNum } from "@/lib/utils";
 import { FieldRow } from "./FieldRow";
 
@@ -160,6 +167,7 @@ export function GlobalProjectPanel({
   const cadScheduleInputRef = useRef<HTMLInputElement>(null);
   const [isFetchingClimate, setIsFetchingClimate] = useState(false);
   const [climateError, setClimateError] = useState<string | null>(null);
+  const [showClimateYearTable, setShowClimateYearTable] = useState(false);
 
   const preset = BUILDING_TYPOLOGIES[config.typology];
   const city = INDONESIAN_CITIES.find((c) => c.id === config.cityId) ?? INDONESIAN_CITIES[0];
@@ -216,10 +224,7 @@ export function GlobalProjectPanel({
     setIsFetchingClimate(true);
     try {
       const data = await fetchPreviousYearClimateForCity(city);
-      const recommendedMmHr = Math.max(
-        10,
-        Math.round(data.mononobe5MinMmHr || city.defaultIntensityMmHr)
-      );
+      const recommendedMmHr = getSelectedRainfallIntensityMmHr(data, city.defaultIntensityMmHr);
       onChangeConfig({
         ...config,
         rainfallIntensityMmHr: recommendedMmHr,
@@ -229,11 +234,34 @@ export function GlobalProjectPanel({
       setClimateError(
         err instanceof Error
           ? err.message
-          : "Gagal mengambil data historis Open-Meteo Archive."
+          : "Gagal mengambil data historis 10 tahun Open-Meteo Archive."
       );
     } finally {
       setIsFetchingClimate(false);
     }
+  };
+
+  const handleUpdateHistoricalSelection = (
+    overrides: Partial<
+      Pick<
+        HistoricalClimateData,
+        "selectedYears" | "statBasis" | "rainfallMode" | "useRainfallData" | "useTemperatureData"
+      >
+    >
+  ) => {
+    const currentClimate = config.historicalClimate;
+    if (!currentClimate) return;
+    const nextClimate = summarizeSelectedHistoricalClimate(
+      currentClimate,
+      city.outdoorDesignTempC,
+      overrides
+    );
+    const nextRainfall = getSelectedRainfallIntensityMmHr(nextClimate, city.defaultIntensityMmHr);
+    onChangeConfig({
+      ...config,
+      rainfallIntensityMmHr: nextRainfall,
+      historicalClimate: nextClimate,
+    });
   };
 
   const handleMassChange = (
@@ -712,9 +740,10 @@ export function GlobalProjectPanel({
                         <span className="inline-flex items-center gap-1.5">
                           <MapPin className="h-3 w-3 text-sky-600" />
                           {c.name} (
-                          {config.historicalClimate?.cityId === c.id
+                          {config.historicalClimate?.cityId === c.id &&
+                          config.historicalClimate.useTemperatureData !== false
                             ? `${config.rainfallIntensityMmHr} mm/jam, ${config.historicalClimate.maxOutdoorTempC}°C`
-                            : `${c.defaultIntensityMmHr} mm/jam, ${c.outdoorDesignTempC}°C`}
+                            : `${config.historicalClimate?.cityId === c.id ? config.rainfallIntensityMmHr : c.defaultIntensityMmHr} mm/jam, ${c.outdoorDesignTempC}°C`}
                           )
                         </span>
                       </SelectItem>
@@ -727,12 +756,12 @@ export function GlobalProjectPanel({
                   size="sm"
                   disabled={isFetchingClimate}
                   onClick={handleFetchHistoricalClimate}
-                  title="Ambil curah hujan & suhu maksimum historis 1 tahun penuh sebelumnya (Open-Meteo ERA5 Archive, gratis tanpa API key)"
+                  title="Ambil data curah hujan & suhu maksimum historis 10 tahun terakhir (Open-Meteo ERA5 Archive, gratis tanpa API key)"
                   className="h-9 shrink-0 px-2.5 text-[11px] border-sky-300 bg-sky-50/70 text-sky-900 hover:bg-sky-100"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${isFetchingClimate ? "animate-spin" : ""}`} />
                   <span className="hidden sm:inline">
-                    {isFetchingClimate ? "Mengambil..." : "Data Historis"}
+                    {isFetchingClimate ? "Mengambil 10 Thn..." : "Historis 10 Thn"}
                   </span>
                 </Button>
               </div>
@@ -745,110 +774,366 @@ export function GlobalProjectPanel({
             </div>
           )}
 
-          {config.historicalClimate && config.historicalClimate.cityId === config.cityId && (
-            <div className="rounded-md border border-cyan-200 bg-cyan-50/50 px-3 py-2 text-[11px] text-slate-800 space-y-1.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <CloudRain className="h-3.5 w-3.5 text-cyan-700" />
-                  <span className="font-semibold text-cyan-950">
-                    Data Historis {config.historicalClimate.cityName} Tahun {config.historicalClimate.year}
-                  </span>
-                  <Badge variant="outline" className="bg-white font-mono text-[10px] text-cyan-900 border-cyan-300">
-                    Open-Meteo ERA5 ({config.historicalClimate.latitude.toFixed(2)},{" "}
-                    {config.historicalClimate.longitude.toFixed(2)})
-                  </Badge>
-                </div>
-                <div className="flex flex-wrap items-center gap-1">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() =>
-                      onChangeConfig({
-                        ...config,
-                        rainfallIntensityMmHr: Math.max(
-                          10,
-                          Math.round(config.historicalClimate!.mononobe5MinMmHr)
-                        ),
-                      })
-                    }
-                    className={`h-6 px-2 text-[10px] ${
-                      config.rainfallIntensityMmHr ===
-                      Math.round(config.historicalClimate.mononobe5MinMmHr)
-                        ? "border-cyan-600 bg-cyan-600 text-white hover:bg-cyan-700"
-                        : "bg-white text-slate-700"
-                    }`}
-                  >
-                    Pakai Mononobe 5 mnt ({Math.round(config.historicalClimate.mononobe5MinMmHr)} mm/jam)
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() =>
-                      onChangeConfig({
-                        ...config,
-                        rainfallIntensityMmHr: Math.max(
-                          100,
-                          Math.round(config.historicalClimate!.mononobe5MinMmHr)
-                        ),
-                      })
-                    }
-                    className={`h-6 px-2 text-[10px] ${
-                      config.rainfallIntensityMmHr ===
-                      Math.max(100, Math.round(config.historicalClimate.mononobe5MinMmHr))
-                        ? "border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700"
-                        : "bg-white text-slate-700"
-                    }`}
-                  >
-                    Min. Aman SNI 8153 ({Math.max(100, Math.round(config.historicalClimate.mononobe5MinMmHr))} mm/jam)
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() =>
-                      onChangeConfig({
-                        ...config,
-                        rainfallIntensityMmHr: city.defaultIntensityMmHr,
-                        historicalClimate: undefined,
-                      })
-                    }
-                    className="h-6 px-1.5 text-[10px] text-slate-600"
-                  >
-                    Reset Preset
-                  </Button>
-                </div>
-              </div>
+          {config.historicalClimate && config.historicalClimate.cityId === config.cityId && (() => {
+            const hc = config.historicalClimate;
+            const breakdown = hc.yearlyBreakdown ?? [];
+            const availableYears = breakdown.map((y) => y.year);
+            const selectedYears = hc.selectedYears && hc.selectedYears.length > 0 ? hc.selectedYears : availableYears;
+            const startYear = hc.startYear ?? hc.year;
+            const endYear = hc.endYear ?? hc.year;
+            const statBasis: HistoricalStatBasis = hc.statBasis ?? "EXTREME_MAX";
+            const rainfallMode: HistoricalRainfallMode = hc.rainfallMode ?? "MONONOBE_5MIN";
+            const useRainfallData = hc.useRainfallData !== false;
+            const useTemperatureData = hc.useTemperatureData !== false;
 
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[10px] font-mono text-slate-700">
-                <span>
-                  Hujan Tahunan: <strong>{formatNum(config.historicalClimate.annualRainfallMm, 1)} mm/thn</strong>
-                </span>
-                <span>
-                  R24 Maks Harian: <strong>{formatNum(config.historicalClimate.maxDailyRainfallMm, 1)} mm/hr</strong>
-                  {config.historicalClimate.maxDailyDate ? ` (${config.historicalClimate.maxDailyDate})` : ""}
-                </span>
-                <span>
-                  Puncak 1 Jam ERA5: <strong>{formatNum(config.historicalClimate.maxHourlyRainfallMmHr, 1)} mm/jam</strong>
-                </span>
-                <span>
-                  Mononobe 5/15/60 mnt:{" "}
-                  <strong>
-                    {config.historicalClimate.mononobe5MinMmHr}/{config.historicalClimate.mononobe15MinMmHr}/
-                    {config.historicalClimate.mononobe60MinMmHr} mm/jam
-                  </strong>
-                </span>
-                <span>
-                  Suhu Luar Maks (HVAC): <strong>{config.historicalClimate.maxOutdoorTempC}°C</strong>
-                  {config.historicalClimate.maxTempDate ? ` (${config.historicalClimate.maxTempDate})` : ""}
-                </span>
+            const toggleYear = (yr: number) => {
+              const exists = selectedYears.includes(yr);
+              if (exists && selectedYears.length <= 1) return;
+              const nextYears = exists
+                ? selectedYears.filter((y) => y !== yr)
+                : [...selectedYears, yr];
+              handleUpdateHistoricalSelection({ selectedYears: nextYears });
+            };
+
+            const rainfallChoices: { id: HistoricalRainfallMode; label: string; valueMmHr: number }[] = [
+              { id: "MONONOBE_5MIN", label: "Mononobe 5 mnt", valueMmHr: Math.round(hc.mononobe5MinMmHr) },
+              { id: "MONONOBE_15MIN", label: "Mononobe 15 mnt", valueMmHr: Math.round(hc.mononobe15MinMmHr) },
+              { id: "MONONOBE_60MIN", label: "Mononobe 60 mnt", valueMmHr: Math.round(hc.mononobe60MinMmHr) },
+              { id: "SNI_MIN_100", label: "Min. Aman SNI 8153", valueMmHr: Math.max(100, Math.round(hc.mononobe5MinMmHr)) },
+              { id: "HOURLY_ERA5", label: "Puncak 1 Jam ERA5", valueMmHr: Math.max(10, Math.round(hc.maxHourlyRainfallMmHr)) },
+            ];
+
+            return (
+              <div className="rounded-md border border-cyan-200 bg-cyan-50/50 px-3 py-2.5 text-[11px] text-slate-800 space-y-2.5">
+                {/* Baris Header Data Historis 10 Tahun */}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <CloudRain className="h-3.5 w-3.5 text-cyan-700" />
+                    <span className="font-semibold text-cyan-950">
+                      Data Historis {hc.cityName}{" "}
+                      {startYear !== endYear ? `10 Tahun (${startYear}–${endYear})` : `Tahun ${endYear}`}
+                    </span>
+                    <Badge variant="outline" className="bg-white font-mono text-[10px] text-cyan-900 border-cyan-300">
+                      Open-Meteo ERA5 ({hc.latitude.toFixed(2)}, {hc.longitude.toFixed(2)})
+                    </Badge>
+                    {breakdown.length > 0 && (
+                      <Badge variant="outline" className="bg-cyan-100/80 font-mono text-[10px] text-cyan-950 border-cyan-300">
+                        {selectedYears.length} / {breakdown.length} Tahun Dipilih
+                      </Badge>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1">
+                    {breakdown.length > 0 && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setShowClimateYearTable((p) => !p)}
+                        className="h-6 px-2 text-[10px] bg-white border-cyan-300 text-cyan-900 hover:bg-cyan-100"
+                      >
+                        {showClimateYearTable ? "Tutup Tabel 10 Thn" : "Lihat Tabel 10 Thn"}
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() =>
+                        onChangeConfig({
+                          ...config,
+                          rainfallIntensityMmHr: city.defaultIntensityMmHr,
+                          historicalClimate: undefined,
+                        })
+                      }
+                      className="h-6 px-1.5 text-[10px] text-slate-600"
+                    >
+                      Reset Preset
+                    </Button>
+                  </div>
+                </div>
+
+                {/* Menu Centang: Pilih Data & Parameter yang Digunakan */}
+                <div className="rounded-md border border-cyan-200/90 bg-white/85 p-2.5 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-slate-900">
+                      Menu Centang — Pilih Data Historis yang Digunakan:
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2 text-[10px]">
+                      <span className="text-slate-500 font-medium">Basis 10 Thn:</span>
+                      <label className="inline-flex items-center gap-1 cursor-pointer select-none font-medium text-slate-800">
+                        <input
+                          type="checkbox"
+                          checked={statBasis === "EXTREME_MAX"}
+                          onChange={() => handleUpdateHistoricalSelection({ statBasis: "EXTREME_MAX" })}
+                          className="h-3.5 w-3.5 rounded border-slate-300 accent-cyan-700"
+                        />
+                        <span>Maksimum Ekstrem</span>
+                      </label>
+                      <label className="inline-flex items-center gap-1 cursor-pointer select-none font-medium text-slate-800">
+                        <input
+                          type="checkbox"
+                          checked={statBasis === "ANNUAL_AVG"}
+                          onChange={() => handleUpdateHistoricalSelection({ statBasis: "ANNUAL_AVG" })}
+                          className="h-3.5 w-3.5 rounded border-slate-300 accent-cyan-700"
+                        />
+                        <span>Rata-rata R24 Tahunan</span>
+                      </label>
+                    </div>
+                  </div>
+
+                  {/* Centang Parameter Aktif (Hujan vs Suhu) */}
+                  <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                    <div className="rounded border border-slate-200 bg-slate-50/70 p-2 space-y-1.5">
+                      <label className="flex items-center gap-2 cursor-pointer select-none font-semibold text-slate-900 text-[11px]">
+                        <input
+                          type="checkbox"
+                          checked={useRainfallData}
+                          onChange={(e) =>
+                            handleUpdateHistoricalSelection({ useRainfallData: e.target.checked })
+                          }
+                          className="h-3.5 w-3.5 rounded border-slate-300 accent-cyan-700"
+                        />
+                        <span>
+                          Gunakan Data Curah Hujan (Drainase L-07 &amp; SRAH L-08)
+                        </span>
+                      </label>
+
+                      <div className="flex flex-wrap gap-1.5 pl-5">
+                        {rainfallChoices.map((choice) => {
+                          const checked = useRainfallData && rainfallMode === choice.id;
+                          return (
+                            <label
+                              key={choice.id}
+                              className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] cursor-pointer select-none transition-colors ${
+                                checked
+                                  ? "border-cyan-600 bg-cyan-600 text-white font-semibold"
+                                  : useRainfallData
+                                  ? "border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+                                  : "border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed"
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                disabled={!useRainfallData}
+                                checked={checked}
+                                onChange={() =>
+                                  handleUpdateHistoricalSelection({
+                                    useRainfallData: true,
+                                    rainfallMode: choice.id,
+                                  })
+                                }
+                                className="h-3 w-3 accent-white"
+                              />
+                              <span>
+                                {choice.label} ({choice.valueMmHr} mm/jam)
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="rounded border border-slate-200 bg-slate-50/70 p-2 flex flex-col justify-between gap-1.5">
+                      <label className="flex items-start gap-2 cursor-pointer select-none text-[11px]">
+                        <input
+                          type="checkbox"
+                          checked={useTemperatureData}
+                          onChange={(e) =>
+                            handleUpdateHistoricalSelection({ useTemperatureData: e.target.checked })
+                          }
+                          className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 accent-cyan-700"
+                        />
+                        <span>
+                          <strong className="text-slate-900">
+                            Gunakan Suhu Luar Maksimum untuk HVAC (L-09)
+                          </strong>
+                          <span className="block text-[10px] text-slate-600 font-normal mt-0.5">
+                            {useTemperatureData
+                              ? `Aktif: menggunakan T_maks historis = ${hc.maxOutdoorTempC}°C${hc.maxTempDate ? ` (${hc.maxTempDate})` : ""}`
+                              : `Nonaktif: menggunakan standar kota ${city.outdoorDesignTempC}°C`}
+                          </span>
+                        </span>
+                      </label>
+                      <div className="pl-5 text-[10px] font-mono text-slate-600">
+                        Intensitas Hujan Terpasang:{" "}
+                        <strong className="text-cyan-900">{config.rainfallIntensityMmHr} mm/jam</strong>{" "}
+                        {!useRainfallData && "(Preset Kota)"}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Centang Pilihan Tahun (10 Tahun Terakhir) */}
+                  {breakdown.length > 0 && (
+                    <div className="pt-1.5 border-t border-slate-200 space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[10px] font-semibold text-slate-700">
+                          Centang Tahun Historis yang Dihitung (10 Tahun Terakhir):
+                        </span>
+                        <div className="flex flex-wrap items-center gap-1">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => handleUpdateHistoricalSelection({ selectedYears: availableYears })}
+                            className="h-5 px-1.5 text-[10px] bg-white"
+                          >
+                            Semua 10 Thn
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() =>
+                              handleUpdateHistoricalSelection({
+                                selectedYears: availableYears.slice(-5),
+                              })
+                            }
+                            className="h-5 px-1.5 text-[10px] bg-white"
+                          >
+                            5 Thn Terakhir
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() =>
+                              handleUpdateHistoricalSelection({
+                                selectedYears: availableYears.slice(-1),
+                              })
+                            }
+                            className="h-5 px-1.5 text-[10px] bg-white"
+                          >
+                            1 Thn Terakhir
+                          </Button>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap gap-1.5">
+                        {breakdown.map((yrRow) => {
+                          const isChecked = selectedYears.includes(yrRow.year);
+                          return (
+                            <label
+                              key={yrRow.year}
+                              title={`Tahun ${yrRow.year}: Hujan ${formatNum(yrRow.annualRainfallMm, 0)} mm/thn | R24 Maks ${yrRow.maxDailyRainfallMm} mm/hr | T_maks ${yrRow.maxOutdoorTempC}°C`}
+                              className={`inline-flex items-center gap-1.5 rounded border px-2 py-1 text-[10px] font-mono cursor-pointer select-none transition-colors ${
+                                isChecked
+                                  ? "border-cyan-500 bg-cyan-50 text-cyan-950 font-semibold"
+                                  : "border-slate-200 bg-white text-slate-400 hover:border-slate-300"
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={isChecked}
+                                onChange={() => toggleYear(yrRow.year)}
+                                className="h-3 w-3 accent-cyan-700"
+                              />
+                              <span>{yrRow.year}</span>
+                              <span className="text-[9px] opacity-80">
+                                ({Math.round(yrRow.maxDailyRainfallMm)}mm)
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Ringkasan Statistik Hasil Centang */}
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[10px] font-mono text-slate-700">
+                  <span>
+                    Rerata Hujan Tahunan:{" "}
+                    <strong>{formatNum(hc.annualRainfallMm, 1)} mm/thn</strong>
+                  </span>
+                  <span>
+                    R24 ({statBasis === "ANNUAL_AVG" ? "Rerata" : "Maks"}):{" "}
+                    <strong>{formatNum(hc.maxDailyRainfallMm, 1)} mm/hr</strong>
+                    {hc.maxDailyDate ? ` (${hc.maxDailyDate})` : ""}
+                  </span>
+                  <span>
+                    Puncak 1 Jam ERA5: <strong>{formatNum(hc.maxHourlyRainfallMmHr, 1)} mm/jam</strong>
+                  </span>
+                  <span>
+                    Mononobe 5/15/60 mnt:{" "}
+                    <strong>
+                      {hc.mononobe5MinMmHr}/{hc.mononobe15MinMmHr}/{hc.mononobe60MinMmHr} mm/jam
+                    </strong>
+                  </span>
+                  <span>
+                    Suhu Luar ({statBasis === "ANNUAL_AVG" ? "Rerata" : "Maks"}):{" "}
+                    <strong>{hc.maxOutdoorTempC}°C</strong>
+                    {hc.maxTempDate ? ` (${hc.maxTempDate})` : ""}
+                  </span>
+                </div>
+
+                {/* Tabel Detail 10 Tahun (Opsional Expand) */}
+                {showClimateYearTable && breakdown.length > 0 && (
+                  <div className="overflow-x-auto rounded border border-cyan-200 bg-white">
+                    <table className="w-full text-[10px] border-collapse">
+                      <thead>
+                        <tr className="bg-slate-800 text-white">
+                          <th className="px-2 py-1.5 text-center">Pakai</th>
+                          <th className="px-2 py-1.5 text-left">Tahun</th>
+                          <th className="px-2 py-1.5 text-right">Hujan Tahunan</th>
+                          <th className="px-2 py-1.5 text-right">R24 Maks Harian</th>
+                          <th className="px-2 py-1.5 text-right">Mononobe 5/15/60</th>
+                          <th className="px-2 py-1.5 text-right">Puncak 1 Jam</th>
+                          <th className="px-2 py-1.5 text-right">Suhu Maks</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {breakdown.map((row) => {
+                          const isChecked = selectedYears.includes(row.year);
+                          return (
+                            <tr
+                              key={row.year}
+                              onClick={() => toggleYear(row.year)}
+                              className={`border-b border-slate-100 cursor-pointer hover:bg-cyan-50/70 ${
+                                isChecked ? "bg-white text-slate-900" : "bg-slate-50 text-slate-400"
+                              }`}
+                            >
+                              <td className="px-2 py-1 text-center">
+                                <input
+                                  type="checkbox"
+                                  checked={isChecked}
+                                  onChange={() => toggleYear(row.year)}
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="h-3 w-3 accent-cyan-700"
+                                />
+                              </td>
+                              <td className="px-2 py-1 font-mono font-bold">{row.year}</td>
+                              <td className="px-2 py-1 text-right font-mono">
+                                {formatNum(row.annualRainfallMm, 1)} mm
+                              </td>
+                              <td className="px-2 py-1 text-right font-mono">
+                                {formatNum(row.maxDailyRainfallMm, 1)} mm/hr
+                                {row.maxDailyDate ? ` (${row.maxDailyDate})` : ""}
+                              </td>
+                              <td className="px-2 py-1 text-right font-mono">
+                                {row.mononobe5MinMmHr} / {row.mononobe15MinMmHr} / {row.mononobe60MinMmHr}
+                              </td>
+                              <td className="px-2 py-1 text-right font-mono">
+                                {formatNum(row.maxHourlyRainfallMmHr, 1)} mm/j
+                              </td>
+                              <td className="px-2 py-1 text-right font-mono">
+                                {row.maxOutdoorTempC}°C
+                                {row.maxTempDate ? ` (${row.maxTempDate})` : ""}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                <div className="text-[10px] text-slate-600">
+                  Catatan: Data diambil dari model satelit/reanalisis <em>Open-Meteo Archive (ERA5 grid ~25 km)</em> selama 10 tahun terakhir ({startYear}–{endYear}), bukan pos penakar BMKG darat. Untuk desain talang SNI 8153:2015 yang aman terhadap badai konvektif lokal, disarankan memilih opsi <strong>Min. Aman SNI 8153 (≥100 mm/jam)</strong>.
+                </div>
               </div>
-              <div className="text-[10px] text-slate-600">
-                Catatan: Data diambil dari model satelit/reanalisis <em>Open-Meteo Archive (ERA5 grid ~25 km)</em>, bukan pos penakar BMKG darat. Untuk desain talang SNI 8153:2015 yang aman terhadap badai konvektif lokal, disarankan tetap memakai basis minimal 100 mm/jam jika nilai Mononobe ERA5 lebih kecil.
-              </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* Baris 2: Tipologi, Massa Bangunan & Ringkasan Total Kawasan */}
           <div className="grid grid-cols-1 gap-3 lg:grid-cols-12 items-end">
