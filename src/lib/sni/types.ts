@@ -635,3 +635,71 @@ export interface ElevatorResult {
   recommendedBreakerA: number;
   steps: FormulaStep[];
 }
+
+// ==========================================
+// 14. OTTV SELUBUNG BANGUNAN (SNI 6389:2020)
+// ==========================================
+export type OttvOrientationId = "U" | "TL" | "T" | "TG" | "S" | "BD" | "B" | "BL";
+
+export interface OttvFacadeInput {
+  id: string;
+  orientation: OttvOrientationId;
+  grossWallAreaM2: number;
+  windowAreaM2: number;
+  wallUValueWm2K: number;
+  wallAbsorptanceAlpha: number;
+  tdEkK: number;
+  windowUValueWm2K: number;
+  deltaTK: number;
+  shadingCoeffSc: number;
+  externalShadingFactor: number;
+}
+
+export interface OttvInput {
+  syncFromGlobal: boolean;
+  wallPresetId: string;
+  absorptancePresetId: string;
+  glazingPresetId: string;
+  wallUValueWm2K: number;
+  wallAbsorptanceAlpha: number;
+  tdEkK: number;
+  windowUValueWm2K: number;
+  deltaTK: number;
+  shadingCoeffSc: number;
+  externalShadingFactor: number;
+  facades: OttvFacadeInput[];
+}
+
+export interface OttvFacadeResult {
+  id: string;
+  orientation: OttvOrientationId;
+  orientationLabel: string;
+  solarFactorSf: number;
+  grossWallAreaM2: number;
+  windowAreaM2: number;
+  opaqueWallAreaM2: number;
+  wwr: number;
+  wallConductionWm2: number;
+  fenConductionWm2: number;
+  solarRadiationWm2: number;
+  ottvWm2: number;
+  heatGainW: number;
+}
+
+export interface OttvResult {
+  totalFacadeAreaM2: number;
+  totalOpaqueWallAreaM2: number;
+  totalWindowAreaM2: number;
+  averageWwrPercent: number;
+  weightedWallConductionWm2: number;
+  weightedFenConductionWm2: number;
+  weightedSolarRadiationWm2: number;
+  overallOttvWm2: number;
+  totalEnvelopeHeatGainKw: number;
+  maxLimitWm2: number;
+  marginWm2: number;
+  sniStatus: "PASS" | "WARNING";
+  dominantComponent: "Konduksi Dinding" | "Konduksi Kaca" | "Radiasi Matahari";
+  facades: OttvFacadeResult[];
+  steps: FormulaStep[];
+}

@@ -43,6 +43,7 @@ import type {
   LightingResult,
   LightningProtectionResult,
   LowCurrentResult,
+  OttvResult,
   PumpResult,
   SanitationResult,
   WaterSupplyResult,
@@ -63,6 +64,7 @@ interface ExecutiveSummaryProps {
   lightningProtection: LightningProtectionResult;
   lowCurrent?: LowCurrentResult;
   elevator?: ElevatorResult;
+  ottv?: OttvResult;
   schedule: EquipmentScheduleItem[];
   onExportPdf: () => void;
   onExportWord: () => Promise<void> | void;
@@ -83,6 +85,7 @@ export function ExecutiveSummary({
   lightningProtection,
   lowCurrent,
   elevator,
+  ottv,
   schedule,
   onExportPdf,
   onExportWord,
@@ -189,6 +192,17 @@ export function ExecutiveSummary({
             title: "PERHITUNGAN KEBUTUHAN LIFT (TRANSPORTASI VERTIKAL)",
             summary: `${elevator.finalUnitCount} Unit (${elevator.isManualCount ? "Manual" : "Otomatis SNI"}) · ${elevator.nominalPersonsPerCar} Org · Tunggu ${elevator.waitingIntervalSec}s · ${elevator.totalDemandKw} kW`,
             tabId: "elevator",
+          },
+        ]
+      : []),
+    ...(ottv
+      ? [
+          {
+            no: 14,
+            code: "L-16",
+            title: "PERHITUNGAN OTTV SELUBUNG BANGUNAN (SNI 6389:2020)",
+            summary: `OTTV ${formatNum(ottv.overallOttvWm2, 2)} W/m² (Batas ≤ ${ottv.maxLimitWm2} W/m² · ${ottv.sniStatus}) · WWR ${formatNum(ottv.averageWwrPercent, 1)}% · Fasad ${formatInt(ottv.totalFacadeAreaM2)} m²`,
+            tabId: "ottv",
           },
         ]
       : []),

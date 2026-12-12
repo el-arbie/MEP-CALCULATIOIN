@@ -197,3 +197,32 @@ export const elevatorSchema = z.object({
   manualUnitMode: z.boolean(),
   manualUnitCount: z.coerce.number().int().min(0).max(50),
 });
+
+export const ottvFacadeSchema = z.object({
+  id: z.string(),
+  orientation: z.enum(["U", "TL", "T", "TG", "S", "BD", "B", "BL"]),
+  grossWallAreaM2: z.coerce.number().min(1).max(500000),
+  windowAreaM2: z.coerce.number().min(0).max(500000),
+  wallUValueWm2K: z.coerce.number().min(0.1).max(10),
+  wallAbsorptanceAlpha: z.coerce.number().min(0.1).max(1.0),
+  tdEkK: z.coerce.number().min(1).max(30),
+  windowUValueWm2K: z.coerce.number().min(0.5).max(10),
+  deltaTK: z.coerce.number().min(1).max(20),
+  shadingCoeffSc: z.coerce.number().min(0.05).max(1.0),
+  externalShadingFactor: z.coerce.number().min(0.1).max(1.0),
+});
+
+export const ottvSchema = z.object({
+  syncFromGlobal: z.boolean(),
+  wallPresetId: z.string(),
+  absorptancePresetId: z.string(),
+  glazingPresetId: z.string(),
+  wallUValueWm2K: z.coerce.number().min(0.1).max(10),
+  wallAbsorptanceAlpha: z.coerce.number().min(0.1).max(1.0),
+  tdEkK: z.coerce.number().min(1).max(30),
+  windowUValueWm2K: z.coerce.number().min(0.5).max(10),
+  deltaTK: z.coerce.number().min(1).max(20),
+  shadingCoeffSc: z.coerce.number().min(0.05).max(1.0),
+  externalShadingFactor: z.coerce.number().min(0.1).max(1.0),
+  facades: z.array(ottvFacadeSchema).min(1),
+});

@@ -379,3 +379,93 @@ export const ELEVATOR_SNI_DEFAULTS_BY_TYPOLOGY: Record<
   mall: { hc5TargetPercent: 12, maxWaitingTimeSec: 40, defaultCarCapacityKg: 1350, defaultSpeedMps: 1.5 },
   residential: { hc5TargetPercent: 6, maxWaitingTimeSec: 60, defaultCarCapacityKg: 450, defaultSpeedMps: 0.75 },
 };
+
+// ==========================================
+// OTTV SELUBUNG BANGUNAN (SNI 6389:2020)
+// ==========================================
+export const OTTV_MAX_LIMIT_WM2 = 35;
+
+export const OTTV_SOLAR_FACTORS: Record<
+  "U" | "TL" | "T" | "TG" | "S" | "BD" | "B" | "BL",
+  { label: string; sfWm2: number }
+> = {
+  U: { label: "Utara (U)", sfWm2: 130 },
+  TL: { label: "Timur Laut (TL)", sfWm2: 113 },
+  T: { label: "Timur (T)", sfWm2: 112 },
+  TG: { label: "Tenggara (TG)", sfWm2: 97 },
+  S: { label: "Selatan (S)", sfWm2: 97 },
+  BD: { label: "Barat Daya (BD)", sfWm2: 176 },
+  B: { label: "Barat (B)", sfWm2: 243 },
+  BL: { label: "Barat Laut (BL)", sfWm2: 211 },
+};
+
+export const OTTV_WALL_PRESETS: {
+  id: string;
+  label: string;
+  uwWm2K: number;
+  tdEkK: number;
+  weightClassLabel: string;
+}[] = [
+  {
+    id: "brick_150",
+    label: "Bata Merah Plester 150 mm (Berat Sedang, Uw 2,76)",
+    uwWm2K: 2.76,
+    tdEkK: 12,
+    weightClassLabel: "126–195 kg/m² → TDek 12 K",
+  },
+  {
+    id: "aac_100",
+    label: "Bata Ringan / Hebel 100 mm + Plester (Uw 1,45)",
+    uwWm2K: 1.45,
+    tdEkK: 15,
+    weightClassLabel: "< 125 kg/m² → TDek 15 K",
+  },
+  {
+    id: "precast_150",
+    label: "Beton Precast / Dinding Beton 150 mm (Berat, Uw 3,10)",
+    uwWm2K: 3.1,
+    tdEkK: 10,
+    weightClassLabel: "> 195 kg/m² → TDek 10 K",
+  },
+  {
+    id: "insulated_acp",
+    label: "Panel ACP + Insulasi Rockwool 50 mm (Uw 0,68)",
+    uwWm2K: 0.68,
+    tdEkK: 15,
+    weightClassLabel: "< 125 kg/m² → TDek 15 K",
+  },
+];
+
+export const OTTV_ABSORPTANCE_PRESETS: {
+  id: string;
+  label: string;
+  alpha: number;
+}[] = [
+  { id: "white_light", label: "Cat Putih / Krem Sangat Terang (α = 0,30)", alpha: 0.3 },
+  { id: "beige_cream", label: "Cat Krem / Abu Muda (α = 0,45)", alpha: 0.45 },
+  { id: "concrete_gray", label: "Beton Ekspos / Abu Sedang (α = 0,61)", alpha: 0.61 },
+  { id: "brick_terracotta", label: "Bata Ekspos / Warna Sedang-Gelap (α = 0,72)", alpha: 0.72 },
+  { id: "dark_charcoal", label: "Cat Gelap / Hitam / Granit Tua (α = 0,88)", alpha: 0.88 },
+];
+
+export const OTTV_GLAZING_PRESETS: {
+  id: string;
+  label: string;
+  ufWm2K: number;
+  sc: number;
+}[] = [
+  { id: "clear_6mm", label: "Kaca Bening / Clear 6 mm (Uf 5,70 | SC 0,95)", ufWm2K: 5.7, sc: 0.95 },
+  { id: "tinted_stopsol", label: "Kaca Tinted / Stopsol 8 mm (Uf 5,40 | SC 0,58)", ufWm2K: 5.4, sc: 0.58 },
+  { id: "reflective_lowe", label: "Kaca Reflective Low-E Single (Uf 3,80 | SC 0,42)", ufWm2K: 3.8, sc: 0.42 },
+  { id: "dgu_lowe", label: "Double Glazing Low-E + Argon (Uf 1,90 | SC 0,32)", ufWm2K: 1.9, sc: 0.32 },
+];
+
+export const OTTV_SHADING_OPTIONS: {
+  label: string;
+  factor: number;
+}[] = [
+  { label: "Tanpa Peneduh Eksternal (SHF = 1,00)", factor: 1.0 },
+  { label: "Overhang / Canopy Ringan 0,6 m (SHF = 0,85)", factor: 0.85 },
+  { label: "Sirip Horizontal / Sun Shading 1,0 m (SHF = 0,72)", factor: 0.72 },
+  { label: "Louvre / Double Skin Facade (SHF = 0,55)", factor: 0.55 },
+];

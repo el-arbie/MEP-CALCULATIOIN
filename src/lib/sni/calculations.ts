@@ -3,6 +3,8 @@ import {
   CABLE_AMPACITY_TABLE,
   INDONESIAN_CITIES,
   LAMP_SPECS,
+  OTTV_MAX_LIMIT_WM2,
+  OTTV_SOLAR_FACTORS,
   PIPE_MATERIALS,
   RAIN_DOWNSPOUT_CAPACITY,
   RAIN_HORIZONTAL_CAPACITY,
@@ -35,6 +37,9 @@ import type {
   LightningProtectionInput,
   LightningProtectionResult,
   LowCurrentResult,
+  OttvFacadeResult,
+  OttvInput,
+  OttvResult,
   PumpInput,
   PumpResult,
   SanitationInput,
@@ -2244,4 +2249,139 @@ export function getCityById(cityId: string) {
 
 export function getTypologyPreset(typology: BuildingTypologyId) {
   return BUILDING_TYPOLOGIES[typology];
+}
+
+// ============================================================
+// 14. OTTV SELUBUNG BANGUNAN (SNI 6389:2020)
+// ============================================================
+export function calculateOttv(input: OttvInput): OttvResult {
+  const safeFacades = input.facades && input.facades.length > 0 ? input.facades : [];
+  const facadeResults: OttvFacadeResult[] = safeFacades.map((f) => {
+    const grossWallAreaM2 = Math.max(0.1, Number(f.grossWallAreaM2 || 0));
+    const windowAreaM2 = Math.min(grossWallAreaM2, Math.max(0, Number(f.windowAreaM2 || 0)));
+    const opaqueWallAreaM2 = Math.max(0, grossWallAreaM2 - windowAreaM2);
+    const wwr = windowAreaM2 / grossWallAreaM2;
+    const sfInfo = OTTV_SOLAR_FACTORS[f.orientation] ?? OTTV_SOLAR_FACTORS.U;
+
+    const alpha = Math.max(0.05, Number(f.wallAbsorptanceAlpha || input.wallAbsorptanceAlpha || 0.3));
+    const uw = Math.max(0.1, Number(f.wallUValueWm2K || input.wallUValueWm2K || 2.76));
+    const tdEk = Math.max(1, Number(f.tdEkK || input.tdEkK || 12));
+    const uf = Math.max(0.1, Number(f.windowUValueWm2K || input.windowUValueWm2K || 3.8));
+    const deltaT = Math.max(1, Number(f.deltaTK || input.deltaTK || 5));
+    const sc = Math.max(0.05, Number(f.shadingCoeffSc || input.shadingCoeffSc || 0.42));
+    const shf = Math.min(1, Math.max(0.1, Number(f.externalShadingFactor || input.externalShadingFactor || 1)));
+
+    const wallConductionWm2 = alpha * uw * (1 - wwr) * tdEk;
+    const fenConductionWm2 = uf * wwr * deltaT;
+    const solarRadiationWm2 = sc * shf * wwr * sfInfo.sfWm2;
+    const ottvWm2 = wallConductionWm2 + fenConductionWm2 + solarRadiationWm2;
+    const heatGainW = grossWallAreaM2 * ottvWm2;
+
+    return {
+      id: f.id,
+      orientation: f.orientation,
+      orientationLabel: sfInfo.label,
+      solarFactorSf: sfInfo.sfWm2,
+      grossWallAreaM2: Number(grossWallAreaM2.toFixed(2)),
+      windowAreaM2: Number(windowAreaM2.toFixed(2)),
+      opaqueWallAreaM2: Number(opaqueWallAreaM2.toFixed(2)),
+      wwr: Number(wwr.toFixed(4)),
+      wallConductionWm2: Number(wallConductionWm2.toFixed(2)),
+      fenConductionWm2: Number(fenConductionWm2.toFixed(2)),
+      solarRadiationWm2: Number(solarRadiationWm2.toFixed(2)),
+      ottvWm2: Number(ottvWm2.toFixed(2)),
+      heatGainW: Number(heatGainW.toFixed(1)),
+    };
+  });
+
+  const totalFacadeAreaM2 = facadeResults.reduce((s, r) => s + r.grossWallAreaM2, 0);
+  const totalOpaqueWallAreaM2 = facadeResults.reduce((s, r) => s + r.opaqueWallAreaM2, 0);
+  const totalWindowAreaM2 = facadeResults.reduce((s, r) => s + r.windowAreaM2, 0);
+  const averageWwrPercent =
+    totalFacadeAreaM2 > 0 ? (totalWindowAreaM2 / totalFacadeAreaM2) * 100 : 0;
+
+  const weightedWallConductionWm2 =
+    totalFacadeAreaM2 > 0
+      ? facadeResults.reduce((s, r) => s + r.wallConductionWm2 * r.grossWallAreaM2, 0) /
+        totalFacadeAreaM2
+      : 0;
+  const weightedFenConductionWm2 =
+    totalFacadeAreaM2 > 0
+      ? facadeResults.reduce((s, r) => s + r.fenConductionWm2 * r.grossWallAreaM2, 0) /
+        totalFacadeAreaM2
+      : 0;
+  const weightedSolarRadiationWm2 =
+    totalFacadeAreaM2 > 0
+      ? facadeResults.reduce((s, r) => s + r.solarRadiationWm2 * r.grossWallAreaM2, 0) /
+        totalFacadeAreaM2
+      : 0;
+
+  const overallOttvWm2 =
+    weightedWallConductionWm2 + weightedFenConductionWm2 + weightedSolarRadiationWm2;
+  const totalEnvelopeHeatGainKw = (overallOttvWm2 * totalFacadeAreaM2) / 1000;
+  const maxLimitWm2 = OTTV_MAX_LIMIT_WM2;
+  const marginWm2 = maxLimitWm2 - overallOttvWm2;
+  const sniStatus: "PASS" | "WARNING" = overallOttvWm2 <= maxLimitWm2 ? "PASS" : "WARNING";
+
+  const dominantComponent: OttvResult["dominantComponent"] =
+    weightedSolarRadiationWm2 >= weightedWallConductionWm2 &&
+    weightedSolarRadiationWm2 >= weightedFenConductionWm2
+      ? "Radiasi Matahari"
+      : weightedWallConductionWm2 >= weightedFenConductionWm2
+      ? "Konduksi Dinding"
+      : "Konduksi Kaca";
+
+  const worstFacade = facadeResults.reduce<OttvFacadeResult | null>(
+    (max, cur) => (!max || cur.ottvWm2 > max.ottvWm2 ? cur : max),
+    null
+  );
+
+  const steps: FormulaStep[] = [
+    {
+      label: "1. Konduksi Panas Melalui Dinding Masif (Tak Tembus Cahaya)",
+      formula: "Qw = α × Uw × (1 - WWR) × TDEk",
+      substitution: `Rerata tertimbang ${facadeResults.length} sisi | α=${formatNum(input.wallAbsorptanceAlpha, 2)}, Uw=${formatNum(input.wallUValueWm2K, 2)} W/m²K, TDEk=${formatNum(input.tdEkK, 1)} K, WWR=${formatNum(averageWwrPercent, 1)}%`,
+      result: `${formatNum(weightedWallConductionWm2, 2)} W/m²`,
+      reference: "SNI 6389:2020 (Konservasi Energi Selubung Bangunan)",
+    },
+    {
+      label: "2. Konduksi Panas Melalui Sistem Fenestrasi (Kaca & Kusen)",
+      formula: "Qf = Uf × WWR × ΔT",
+      substitution: `Uf=${formatNum(input.windowUValueWm2K, 2)} W/m²K × WWR=${formatNum(averageWwrPercent / 100, 3)} × ΔT=${formatNum(input.deltaTK, 1)} K`,
+      result: `${formatNum(weightedFenConductionWm2, 2)} W/m²`,
+      reference: "SNI 6389:2020 (ΔT desain selubung standar = 5 K)",
+    },
+    {
+      label: "3. Perolehan Panas Radiasi Matahari Melalui Kaca",
+      formula: "Qs = (SC × SHF) × WWR × SF_orientasi",
+      substitution: `SC=${formatNum(input.shadingCoeffSc, 2)} × SHF=${formatNum(input.externalShadingFactor, 2)} | Total Luas Kaca ${formatInt(totalWindowAreaM2)} m² dari ${formatInt(totalFacadeAreaM2)} m²`,
+      result: `${formatNum(weightedSolarRadiationWm2, 2)} W/m²`,
+      reference: "SNI 6389:2020 Tabel Faktor Radiasi Matahari (SF)",
+    },
+    {
+      label: "4. Nilai OTTV Total Selubung Bangunan (Rata-rata Tertimbang)",
+      formula: "OTTV_total = Σ(A_oi × OTTV_i) / ΣA_oi ≤ 35,0 W/m²",
+      substitution: `(${formatNum(weightedWallConductionWm2, 2)} + ${formatNum(weightedFenConductionWm2, 2)} + ${formatNum(weightedSolarRadiationWm2, 2)}) W/m²${worstFacade ? ` | Sisi tertinggi: ${worstFacade.orientationLabel} (${formatNum(worstFacade.ottvWm2, 2)} W/m²)` : ""}`,
+      result: `${formatNum(overallOttvWm2, 2)} W/m² (${sniStatus === "PASS" ? `MEMENUHI ≤ 35 W/m²` : `MELEBIHI +${formatNum(Math.abs(marginWm2), 2)} W/m²`})`,
+      reference: "SNI 6389:2020 Pasal Persyaratan Maksimum OTTV ≤ 35 W/m²",
+    },
+  ];
+
+  return {
+    totalFacadeAreaM2: Number(totalFacadeAreaM2.toFixed(1)),
+    totalOpaqueWallAreaM2: Number(totalOpaqueWallAreaM2.toFixed(1)),
+    totalWindowAreaM2: Number(totalWindowAreaM2.toFixed(1)),
+    averageWwrPercent: Number(averageWwrPercent.toFixed(1)),
+    weightedWallConductionWm2: Number(weightedWallConductionWm2.toFixed(2)),
+    weightedFenConductionWm2: Number(weightedFenConductionWm2.toFixed(2)),
+    weightedSolarRadiationWm2: Number(weightedSolarRadiationWm2.toFixed(2)),
+    overallOttvWm2: Number(overallOttvWm2.toFixed(2)),
+    totalEnvelopeHeatGainKw: Number(totalEnvelopeHeatGainKw.toFixed(2)),
+    maxLimitWm2,
+    marginWm2: Number(marginWm2.toFixed(2)),
+    sniStatus,
+    dominantComponent,
+    facades: facadeResults,
+    steps,
+  };
 }

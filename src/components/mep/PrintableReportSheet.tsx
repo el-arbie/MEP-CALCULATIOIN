@@ -14,6 +14,7 @@ import type {
   LightingResult,
   LightningProtectionResult,
   LowCurrentResult,
+  OttvResult,
   PumpResult,
   SanitationResult,
   WaterSupplyResult,
@@ -33,6 +34,7 @@ interface PrintableReportSheetProps {
   lightningProtection: LightningProtectionResult;
   lowCurrent?: LowCurrentResult;
   elevator?: ElevatorResult;
+  ottv?: OttvResult;
   schedule: EquipmentScheduleItem[];
 }
 
@@ -51,6 +53,7 @@ export const PrintableReportSheet = forwardRef<HTMLDivElement, PrintableReportSh
       lightningProtection,
       lowCurrent,
       elevator,
+      ottv,
       schedule,
     },
     ref
@@ -78,6 +81,16 @@ export const PrintableReportSheet = forwardRef<HTMLDivElement, PrintableReportSh
               kode: "L-15",
               judul: "PERHITUNGAN KEBUTUHAN LIFT (TRANSPORTASI VERTIKAL)",
               hasil: `${elevator.finalUnitCount} Unit (${elevator.isManualCount ? "Manual" : "Otomatis SNI"}) | ${elevator.nominalPersonsPerCar} Org/kabin | Tunggu ${elevator.waitingIntervalSec}s | Daya ${elevator.totalDemandKw} kW`,
+            },
+          ]
+        : []),
+      ...(ottv
+        ? [
+            {
+              no: 13,
+              kode: "L-16",
+              judul: "PERHITUNGAN OTTV SELUBUNG BANGUNAN (SNI 6389:2020)",
+              hasil: `OTTV ${formatNum(ottv.overallOttvWm2, 2)} W/m² (Batas ≤ ${ottv.maxLimitWm2} W/m² · ${ottv.sniStatus}) | WWR ${formatNum(ottv.averageWwrPercent, 1)}% | Fasad ${formatInt(ottv.totalFacadeAreaM2)} m²`,
             },
           ]
         : []),

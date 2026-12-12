@@ -18,6 +18,8 @@ import type {
   ImportedLightingRoom,
   LightingInput,
   LightningProtectionInput,
+  OttvFacadeInput,
+  OttvInput,
   PumpInput,
   SanitationInput,
   WaterSupplyInput,
@@ -37,6 +39,7 @@ export interface AllModuleInputs {
   fire: FireProtectionInput;
   lightningProtection: LightningProtectionInput;
   elevator?: ElevatorInput;
+  ottv?: OttvInput;
 }
 
 export function summarizeBuildingMasses(masses: BuildingMassItem[]) {
@@ -129,6 +132,74 @@ export function deriveMassGeometryFromRooms(rooms: ImportedLightingRoom[]): {
     floorCount,
     roofAreaM2,
     totalAreaM2: Math.round(totalAreaM2),
+  };
+}
+
+/**
+ * Membangun parameter & 4 fasad default OTTV (U, T, S, B) sesuai SNI 6389:2020.
+ */
+export function buildDefaultOttvInput(
+  floorAreaM2: number,
+  floorCount: number,
+  wwrPct = 30,
+  buildingHeightM?: number,
+  prev?: Partial<OttvInput>
+): OttvInput {
+  const safeArea = Math.max(20, floorAreaM2);
+  const safeFloors = Math.max(1, floorCount);
+  const lengthM = Math.max(8, Math.round(Math.sqrt(safeArea * 1.6)));
+  const widthM = Math.max(6, Math.round(safeArea / lengthM));
+  const totalHeightM = Math.max(3, buildingHeightM ?? safeFloors * 4);
+  const safeWwrRatio = Math.min(0.95, Math.max(0.05, wwrPct / 100));
+
+  const wallUValueWm2K = prev?.wallUValueWm2K ?? 2.76;
+  const wallAbsorptanceAlpha = prev?.wallAbsorptanceAlpha ?? 0.3;
+  const tdEkK = prev?.tdEkK ?? 12;
+  const windowUValueWm2K = prev?.windowUValueWm2K ?? 3.8;
+  const deltaTK = prev?.deltaTK ?? 5;
+  const shadingCoeffSc = prev?.shadingCoeffSc ?? 0.42;
+  const externalShadingFactor = prev?.externalShadingFactor ?? 0.85;
+
+  const makeFacade = (
+    id: string,
+    orientation: OttvFacadeInput["orientation"],
+    spanM: number
+  ): OttvFacadeInput => {
+    const grossWallAreaM2 = Math.max(10, Math.round(spanM * totalHeightM));
+    const windowAreaM2 = Number((grossWallAreaM2 * safeWwrRatio).toFixed(1));
+    return {
+      id,
+      orientation,
+      grossWallAreaM2,
+      windowAreaM2,
+      wallUValueWm2K,
+      wallAbsorptanceAlpha,
+      tdEkK,
+      windowUValueWm2K,
+      deltaTK,
+      shadingCoeffSc,
+      externalShadingFactor,
+    };
+  };
+
+  return {
+    syncFromGlobal: prev?.syncFromGlobal ?? true,
+    wallPresetId: prev?.wallPresetId ?? "brick_150",
+    absorptancePresetId: prev?.absorptancePresetId ?? "white_light",
+    glazingPresetId: prev?.glazingPresetId ?? "reflective_lowe",
+    wallUValueWm2K,
+    wallAbsorptanceAlpha,
+    tdEkK,
+    windowUValueWm2K,
+    deltaTK,
+    shadingCoeffSc,
+    externalShadingFactor,
+    facades: [
+      makeFacade("facade-u", "U", lengthM),
+      makeFacade("facade-t", "T", widthM),
+      makeFacade("facade-s", "S", lengthM),
+      makeFacade("facade-b", "B", widthM),
+    ],
   };
 }
 
@@ -353,6 +424,9 @@ export function buildDefaultsForTypology(
     manualUnitCount: typology === "residential" && floorCount <= 2 ? 0 : 2,
   };
 
+  const defaultWwr = global.cadBimAnalysis?.metrics.windowWallRatioPct ?? 30;
+  const ottv = buildDefaultOttvInput(floorAreaM2, floorCount, defaultWwr, floorCount * 4);
+
   return {
     global,
     lighting,
@@ -365,5 +439,6 @@ export function buildDefaultsForTypology(
     fire,
     lightningProtection,
     elevator,
+    ottv,
   };
 }
