@@ -339,6 +339,7 @@ export async function fetchPreviousYearClimateForCity(
   const allYears = breakdown.map((b) => b.year);
   const base: HistoricalClimateData = {
     source: "Open-Meteo Historical Archive (ERA5 Reanalysis 10 Tahun)",
+    sourceKind: "OPEN_METEO",
     cityId: city.id,
     cityName: city.name,
     year: breakdown[breakdown.length - 1].year,

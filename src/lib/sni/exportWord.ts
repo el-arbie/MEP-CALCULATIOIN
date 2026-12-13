@@ -811,9 +811,13 @@ export function createEngineeringReportDocument(payload: PdfExportPayload): Docu
   const unitL = waterInput?.unitConsumptionLiters ?? typology?.waterDemandLPerCapita ?? 50;
   const lossPct = waterInput?.lossFactorPercent ?? 20;
   const hc = global.historicalClimate;
+  const rainSourceLabel =
+    hc?.sourceKind === "BMKG_FILE"
+      ? `file BMKG (${hc.uploadedFileName ?? "CSV/Excel"})${hc.stationName ? ` Stasiun ${hc.stationName}` : ""}`
+      : "citra satelit Open-Meteo ERA5";
   const rainSourceNote =
     hc && hc.useRainfallData !== false
-      ? ` (sumber historis Open-Meteo ERA5 ${
+      ? ` (sumber ${rainSourceLabel} ${
           hc.startYear && hc.endYear && hc.startYear !== hc.endYear
             ? `${hc.startYear}–${hc.endYear}, ${hc.selectedYears?.length ?? 10} thn dipilih`
             : `tahun ${hc.year}`

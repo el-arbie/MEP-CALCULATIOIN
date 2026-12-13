@@ -131,8 +131,13 @@ export interface HistoricalYearSummary {
   maxTempDate?: string;
 }
 
+export type HistoricalSourceKind = "OPEN_METEO" | "BMKG_FILE";
+
 export interface HistoricalClimateData {
   source: string;
+  sourceKind?: HistoricalSourceKind;
+  uploadedFileName?: string;
+  stationName?: string;
   cityId: string;
   cityName: string;
   year: number;

@@ -43,6 +43,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { downloadBmkgRainfallTemplate, parseBmkgRainfallFile } from "@/lib/sni/bmkgImport";
 import { createDefaultCadBimAnalysis, parseCadBimFile } from "@/lib/sni/cadBimImport";
 import {
   deriveMassGeometryFromRooms,
@@ -166,8 +167,10 @@ export function GlobalProjectPanel({
   const cadBimInputRef = useRef<HTMLInputElement>(null);
   const cadScheduleInputRef = useRef<HTMLInputElement>(null);
   const [isFetchingClimate, setIsFetchingClimate] = useState(false);
+  const [isParsingBmkg, setIsParsingBmkg] = useState(false);
   const [climateError, setClimateError] = useState<string | null>(null);
   const [showClimateYearTable, setShowClimateYearTable] = useState(false);
+  const bmkgFileInputRef = useRef<HTMLInputElement>(null);
 
   const preset = BUILDING_TYPOLOGIES[config.typology];
   const city = INDONESIAN_CITIES.find((c) => c.id === config.cityId) ?? INDONESIAN_CITIES[0];
@@ -238,6 +241,31 @@ export function GlobalProjectPanel({
       );
     } finally {
       setIsFetchingClimate(false);
+    }
+  };
+
+  const handleBmkgFileUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setClimateError(null);
+    setIsParsingBmkg(true);
+    try {
+      const data = await parseBmkgRainfallFile(file, city);
+      const recommendedMmHr = getSelectedRainfallIntensityMmHr(data, city.defaultIntensityMmHr);
+      onChangeConfig({
+        ...config,
+        rainfallIntensityMmHr: recommendedMmHr,
+        historicalClimate: data,
+      });
+    } catch (err) {
+      setClimateError(
+        err instanceof Error
+          ? err.message
+          : "Gagal membaca file CSV/Excel curah hujan BMKG."
+      );
+    } finally {
+      setIsParsingBmkg(false);
+      e.target.value = "";
     }
   };
 
@@ -754,15 +782,46 @@ export function GlobalProjectPanel({
                   type="button"
                   variant="outline"
                   size="sm"
-                  disabled={isFetchingClimate}
+                  disabled={isFetchingClimate || isParsingBmkg}
                   onClick={handleFetchHistoricalClimate}
-                  title="Ambil data curah hujan & suhu maksimum historis 10 tahun terakhir (Open-Meteo ERA5 Archive, gratis tanpa API key)"
-                  className="h-9 shrink-0 px-2.5 text-[11px] border-sky-300 bg-sky-50/70 text-sky-900 hover:bg-sky-100"
+                  title="Opsi 1: Ambil data curah hujan & suhu historis 10 tahun terakhir dari citra satelit Open-Meteo Archive"
+                  className="h-9 shrink-0 px-2 text-[11px] border-sky-300 bg-sky-50/70 text-sky-900 hover:bg-sky-100"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${isFetchingClimate ? "animate-spin" : ""}`} />
                   <span className="hidden sm:inline">
-                    {isFetchingClimate ? "Mengambil 10 Thn..." : "Historis 10 Thn"}
+                    {isFetchingClimate ? "Satelit..." : "Open-Meteo"}
                   </span>
+                </Button>
+                <input
+                  ref={bmkgFileInputRef}
+                  type="file"
+                  accept=".csv,.xlsx,.xls"
+                  onChange={handleBmkgFileUpload}
+                  className="hidden"
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={isFetchingClimate || isParsingBmkg}
+                  onClick={() => bmkgFileInputRef.current?.click()}
+                  title="Opsi 2: Add Dokumen — Import file CSV / Excel data curah hujan BMKG untuk perhitungan Sumur Resapan Air Hujan (SRAH)"
+                  className="h-9 shrink-0 px-2 text-[11px] border-emerald-300 bg-emerald-50/80 text-emerald-950 hover:bg-emerald-100"
+                >
+                  <Upload className="h-3.5 w-3.5 text-emerald-700" />
+                  <span className="hidden sm:inline">
+                    {isParsingBmkg ? "Membaca..." : "Add Dokumen"}
+                  </span>
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => downloadBmkgRainfallTemplate(city.name)}
+                  title="Unduh Template Excel BMKG (.xlsx)"
+                  className="h-9 shrink-0 px-1.5 text-[11px] text-slate-600 hover:text-slate-900"
+                >
+                  <Download className="h-3.5 w-3.5" />
                 </Button>
               </div>
             </FieldRow>
@@ -803,18 +862,33 @@ export function GlobalProjectPanel({
               { id: "HOURLY_ERA5", label: "Puncak 1 Jam ERA5", valueMmHr: Math.max(10, Math.round(hc.maxHourlyRainfallMmHr)) },
             ];
 
+            const isBmkgFile = hc.sourceKind === "BMKG_FILE";
+
             return (
               <div className="rounded-md border border-cyan-200 bg-cyan-50/50 px-3 py-2.5 text-[11px] text-slate-800 space-y-2.5">
-                {/* Baris Header Data Historis 10 Tahun */}
+                {/* Baris Header Data Historis / BMKG */}
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <CloudRain className="h-3.5 w-3.5 text-cyan-700" />
                     <span className="font-semibold text-cyan-950">
-                      Data Historis {hc.cityName}{" "}
-                      {startYear !== endYear ? `10 Tahun (${startYear}–${endYear})` : `Tahun ${endYear}`}
+                      {isBmkgFile
+                        ? `Data Curah Hujan BMKG — ${hc.cityName}`
+                        : `Data Historis ${hc.cityName}`}{" "}
+                      {startYear !== endYear
+                        ? `(${startYear}–${endYear}, ${breakdown.length} Thn)`
+                        : `(${endYear})`}
                     </span>
-                    <Badge variant="outline" className="bg-white font-mono text-[10px] text-cyan-900 border-cyan-300">
-                      Open-Meteo ERA5 ({hc.latitude.toFixed(2)}, {hc.longitude.toFixed(2)})
+                    <Badge
+                      variant="outline"
+                      className={`font-mono text-[10px] ${
+                        isBmkgFile
+                          ? "bg-emerald-50 text-emerald-900 border-emerald-300"
+                          : "bg-white text-cyan-900 border-cyan-300"
+                      }`}
+                    >
+                      {isBmkgFile
+                        ? `File BMKG: ${hc.uploadedFileName ?? "CSV/Excel"}${hc.stationName ? ` · ${hc.stationName}` : ""}`
+                        : `Citra Satelit Open-Meteo ERA5 (${hc.latitude.toFixed(2)}, ${hc.longitude.toFixed(2)})`}
                     </Badge>
                     {breakdown.length > 0 && (
                       <Badge variant="outline" className="bg-cyan-100/80 font-mono text-[10px] text-cyan-950 border-cyan-300">
@@ -1129,7 +1203,15 @@ export function GlobalProjectPanel({
                 )}
 
                 <div className="text-[10px] text-slate-600">
-                  Catatan: Data diambil dari model satelit/reanalisis <em>Open-Meteo Archive (ERA5 grid ~25 km)</em> selama 10 tahun terakhir ({startYear}–{endYear}), bukan pos penakar BMKG darat. Untuk desain talang SNI 8153:2015 yang aman terhadap badai konvektif lokal, disarankan memilih opsi <strong>Min. Aman SNI 8153 (≥100 mm/jam)</strong>.
+                  {isBmkgFile ? (
+                    <>
+                      Sumber: <strong>Input File CSV/Excel BMKG ({hc.uploadedFileName ?? "Dokumen BMKG"})</strong>. Intensitas hujan terpasang (<strong>{config.rainfallIntensityMmHr} mm/jam</strong>) langsung digunakan untuk perhitungan <strong>Drainase (L-07)</strong> &amp; <strong>Sumur Resapan Air Hujan / SRAH (L-08)</strong>.
+                    </>
+                  ) : (
+                    <>
+                      Catatan: Data diambil dari citra satelit/reanalisis <em>Open-Meteo Archive (ERA5 grid ~25 km)</em> selama {breakdown.length || 10} tahun terakhir ({startYear}–{endYear}), atau Anda dapat mengunggah file BMKG lewat tombol <strong>Add Dokumen</strong>. Intensitas terpasang langsung digunakan pada <strong>Drainase (L-07)</strong> &amp; <strong>SRAH (L-08)</strong>.
+                    </>
+                  )}
                 </div>
               </div>
             );

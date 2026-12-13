@@ -1308,6 +1308,8 @@ export function MepCalcApp() {
                 result={computed.drainageResult}
                 syncedRoofAreaM2={computed.stats.totalRoofAreaM2}
                 syncedRainfallMmHr={draftInputs.global.rainfallIntensityMmHr}
+                globalConfig={draftInputs.global}
+                onChangeGlobalConfig={handleGlobalChange}
                 onChange={(drainage) => setDraftInputs((prev) => ({ ...prev, drainage }))}
               />
             )}

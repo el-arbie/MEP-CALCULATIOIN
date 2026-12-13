@@ -1289,9 +1289,13 @@ export function exportEngineeringReportPdf(payload: PdfExportPayload) {
 
   y = drawSubSectionHeading(sdpCtx, y, "2.3.4.", "Sistem Air Hujan", sdpToc);
   const hc = global.historicalClimate;
+  const rainSourceLabel =
+    hc?.sourceKind === "BMKG_FILE"
+      ? `file BMKG (${hc.uploadedFileName ?? "CSV/Excel"})${hc.stationName ? ` Stasiun ${hc.stationName}` : ""}`
+      : "citra satelit Open-Meteo ERA5";
   const rainSourceNote =
     hc && hc.useRainfallData !== false
-      ? ` (sumber historis Open-Meteo ERA5 ${
+      ? ` (sumber ${rainSourceLabel} ${
           hc.startYear && hc.endYear && hc.startYear !== hc.endYear
             ? `${hc.startYear}-${hc.endYear}, ${hc.selectedYears?.length ?? 10} thn dipilih`
             : `tahun ${hc.year}`

@@ -1,7 +1,9 @@
 "use client";
 
-import { CloudRain, Link2 } from "lucide-react";
+import { useRef, useState, type ChangeEvent } from "react";
+import { CloudRain, Download, Link2, RefreshCw, Satellite, Upload } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -14,9 +16,14 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { useModuleForm } from "@/hooks/useModuleForm";
-import { RUNOFF_COEFFICIENTS } from "@/lib/sni/presets";
+import { downloadBmkgRainfallTemplate, parseBmkgRainfallFile } from "@/lib/sni/bmkgImport";
+import { INDONESIAN_CITIES, RUNOFF_COEFFICIENTS } from "@/lib/sni/presets";
 import { drainageSchema } from "@/lib/sni/schemas";
-import type { DrainageInput, DrainageResult } from "@/lib/sni/types";
+import type { DrainageInput, DrainageResult, GlobalProjectConfig } from "@/lib/sni/types";
+import {
+  fetchPreviousYearClimateForCity,
+  getSelectedRainfallIntensityMmHr,
+} from "@/lib/sni/weatherArchive";
 import { formatNum } from "@/lib/utils";
 import { FieldRow } from "./FieldRow";
 import { FormulaStepsAccordion } from "./FormulaStepsAccordion";
@@ -27,6 +34,8 @@ interface Module7DrainageProps {
   result: DrainageResult;
   syncedRoofAreaM2: number;
   syncedRainfallMmHr: number;
+  globalConfig?: GlobalProjectConfig;
+  onChangeGlobalConfig?: (next: GlobalProjectConfig) => void;
   onChange: (next: DrainageInput) => void;
 }
 
@@ -35,6 +44,8 @@ export function Module7Drainage({
   result,
   syncedRoofAreaM2,
   syncedRainfallMmHr,
+  globalConfig,
+  onChangeGlobalConfig,
   onChange,
 }: Module7DrainageProps) {
   const {
@@ -42,6 +53,63 @@ export function Module7Drainage({
     setValue,
     formState: { errors },
   } = useModuleForm(drainageSchema, value, onChange);
+
+  const [isLoadingSatelit, setIsLoadingSatelit] = useState(false);
+  const [isParsingBmkg, setIsParsingBmkg] = useState(false);
+  const [sourceError, setSourceError] = useState<string | null>(null);
+  const bmkgInputRef = useRef<HTMLInputElement>(null);
+
+  const city =
+    INDONESIAN_CITIES.find((c) => c.id === (globalConfig?.cityId ?? "gorontalo")) ??
+    INDONESIAN_CITIES[0];
+  const hc = globalConfig?.historicalClimate;
+  const isBmkgActive = hc?.sourceKind === "BMKG_FILE" && hc.useRainfallData !== false;
+  const isSatelitActive =
+    Boolean(hc) && hc?.sourceKind !== "BMKG_FILE" && hc?.useRainfallData !== false;
+
+  const handleFetchSatelit = async () => {
+    if (!globalConfig || !onChangeGlobalConfig) return;
+    setSourceError(null);
+    setIsLoadingSatelit(true);
+    try {
+      const data = await fetchPreviousYearClimateForCity(city);
+      const nextMmHr = getSelectedRainfallIntensityMmHr(data, city.defaultIntensityMmHr);
+      onChangeGlobalConfig({
+        ...globalConfig,
+        rainfallIntensityMmHr: nextMmHr,
+        historicalClimate: data,
+      });
+    } catch (err) {
+      setSourceError(
+        err instanceof Error ? err.message : "Gagal mengambil data citra satelit Open-Meteo."
+      );
+    } finally {
+      setIsLoadingSatelit(false);
+    }
+  };
+
+  const handleUploadBmkg = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !globalConfig || !onChangeGlobalConfig) return;
+    setSourceError(null);
+    setIsParsingBmkg(true);
+    try {
+      const data = await parseBmkgRainfallFile(file, city);
+      const nextMmHr = getSelectedRainfallIntensityMmHr(data, city.defaultIntensityMmHr);
+      onChangeGlobalConfig({
+        ...globalConfig,
+        rainfallIntensityMmHr: nextMmHr,
+        historicalClimate: data,
+      });
+    } catch (err) {
+      setSourceError(
+        err instanceof Error ? err.message : "Gagal membaca file CSV/Excel BMKG."
+      );
+    } finally {
+      setIsParsingBmkg(false);
+      e.target.value = "";
+    }
+  };
 
   return (
     <div className="space-y-4">
@@ -67,7 +135,7 @@ export function Module7Drainage({
               <label className="flex items-center justify-between text-xs font-medium text-sky-900">
                 <span className="inline-flex items-center gap-1.5">
                   <Link2 className="h-3.5 w-3.5" />
-                  Sinkronisasi Atap ({syncedRoofAreaM2} m²) & Hujan Kota ({syncedRainfallMmHr} mm/h)
+                  Sinkronisasi Atap ({syncedRoofAreaM2} m²) & Hujan ({syncedRainfallMmHr} mm/h)
                 </span>
                 <Switch
                   checked={value.syncFromGlobal}
@@ -77,6 +145,101 @@ export function Module7Drainage({
                 />
               </label>
             </div>
+
+            {/* 2 Pilihan Sumber Data Curah Hujan untuk Sumur Resapan Air Hujan (SRAH) */}
+            {globalConfig && onChangeGlobalConfig && (
+              <div className="rounded-md border border-cyan-200 bg-cyan-50/55 p-2.5 space-y-2 text-[11px]">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <span className="font-semibold text-cyan-950">
+                    2 Pilihan Sumber Data Curah Hujan (SRAH L-08):
+                  </span>
+                  <Badge variant="outline" className="bg-white font-mono text-[10px] text-cyan-900 border-cyan-300">
+                    {isBmkgActive
+                      ? `BMKG: ${hc?.uploadedFileName ?? "CSV/Excel"}`
+                      : isSatelitActive
+                      ? `Satelit Open-Meteo (${hc?.startYear ?? hc?.year}–${hc?.endYear ?? hc?.year})`
+                      : `Preset Kota (${city.defaultIntensityMmHr} mm/jam)`}
+                  </Badge>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={isLoadingSatelit || isParsingBmkg}
+                    onClick={handleFetchSatelit}
+                    className={`h-8 justify-start px-2 text-[11px] ${
+                      isSatelitActive
+                        ? "border-sky-600 bg-sky-600 text-white hover:bg-sky-700"
+                        : "bg-white border-sky-300 text-sky-900 hover:bg-sky-50"
+                    }`}
+                  >
+                    {isLoadingSatelit ? (
+                      <RefreshCw className="h-3.5 w-3.5 animate-spin shrink-0" />
+                    ) : (
+                      <Satellite className="h-3.5 w-3.5 shrink-0" />
+                    )}
+                    <span className="truncate">
+                      {isLoadingSatelit ? "Mengambil..." : "1. Satelit Open-Meteo (10 Thn)"}
+                    </span>
+                  </Button>
+
+                  <div className="flex items-center gap-1">
+                    <input
+                      ref={bmkgInputRef}
+                      type="file"
+                      accept=".csv,.xlsx,.xls"
+                      onChange={handleUploadBmkg}
+                      className="hidden"
+                    />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={isLoadingSatelit || isParsingBmkg}
+                      onClick={() => bmkgInputRef.current?.click()}
+                      className={`h-8 flex-1 justify-start px-2 text-[11px] ${
+                        isBmkgActive
+                          ? "border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700"
+                          : "bg-white border-emerald-300 text-emerald-950 hover:bg-emerald-50"
+                      }`}
+                    >
+                      <Upload className="h-3.5 w-3.5 shrink-0" />
+                      <span className="truncate">
+                        {isParsingBmkg ? "Membaca..." : "2. Add Dokumen (CSV/Excel BMKG)"}
+                      </span>
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => downloadBmkgRainfallTemplate(city.name)}
+                      title="Unduh Template Excel BMKG (.xlsx)"
+                      className="h-8 px-2 bg-white border-slate-300 text-slate-700 hover:bg-slate-50"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                </div>
+
+                {hc && (
+                  <div className="text-[10px] font-mono text-slate-700">
+                    R24 = <strong>{hc.maxDailyRainfallMm} mm/hr</strong> · Mononobe 5/15/60 mnt:{" "}
+                    <strong>
+                      {hc.mononobe5MinMmHr}/{hc.mononobe15MinMmHr}/{hc.mononobe60MinMmHr}
+                    </strong>{" "}
+                    mm/jam · Terpasang: <strong>{syncedRainfallMmHr} mm/jam</strong> (pengaturan centang tahun di panel atas)
+                  </div>
+                )}
+
+                {sourceError && (
+                  <div className="rounded border border-red-200 bg-red-50 px-2 py-1 text-[10px] text-red-800">
+                    {sourceError}
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="grid grid-cols-2 gap-3">
               <FieldRow
