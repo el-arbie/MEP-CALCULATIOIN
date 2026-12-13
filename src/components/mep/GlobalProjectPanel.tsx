@@ -43,7 +43,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { downloadBmkgRainfallTemplate, parseBmkgRainfallFile } from "@/lib/sni/bmkgImport";
+import {
+  appendBmkgFilesToClimate,
+  downloadBmkgRainfallTemplate,
+} from "@/lib/sni/bmkgImport";
 import { createDefaultCadBimAnalysis, parseCadBimFile } from "@/lib/sni/cadBimImport";
 import {
   deriveMassGeometryFromRooms,
@@ -68,6 +71,7 @@ import {
   summarizeSelectedHistoricalClimate,
 } from "@/lib/sni/weatherArchive";
 import { formatInt, formatNum } from "@/lib/utils";
+import { BmkgDocumentsTable } from "./BmkgDocumentsTable";
 import { FieldRow } from "./FieldRow";
 
 interface GlobalProjectPanelProps {
@@ -245,17 +249,24 @@ export function GlobalProjectPanel({
   };
 
   const handleBmkgFileUpload = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
     setClimateError(null);
     setIsParsingBmkg(true);
     try {
-      const data = await parseBmkgRainfallFile(file, city);
-      const recommendedMmHr = getSelectedRainfallIntensityMmHr(data, city.defaultIntensityMmHr);
+      const { climate, warnings } = await appendBmkgFilesToClimate(
+        files,
+        config.historicalClimate,
+        city
+      );
+      const recommendedMmHr = getSelectedRainfallIntensityMmHr(climate, city.defaultIntensityMmHr);
+      if (warnings.length > 0) {
+        setClimateError(warnings.join(" "));
+      }
       onChangeConfig({
         ...config,
         rainfallIntensityMmHr: recommendedMmHr,
-        historicalClimate: data,
+        historicalClimate: climate,
       });
     } catch (err) {
       setClimateError(
@@ -796,6 +807,7 @@ export function GlobalProjectPanel({
                   ref={bmkgFileInputRef}
                   type="file"
                   accept=".csv,.xlsx,.xls"
+                  multiple
                   onChange={handleBmkgFileUpload}
                   className="hidden"
                 />
@@ -1113,6 +1125,15 @@ export function GlobalProjectPanel({
                     </div>
                   )}
                 </div>
+
+                {/* Tabel Dokumen BMKG (hingga 10 dokumen) */}
+                {isBmkgFile && (
+                  <BmkgDocumentsTable
+                    config={config}
+                    city={city}
+                    onChangeConfig={onChangeConfig}
+                  />
+                )}
 
                 {/* Ringkasan Statistik Hasil Centang */}
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[10px] font-mono text-slate-700">

@@ -1,7 +1,7 @@
 "use client";
 
-import { useRef, useState, type ChangeEvent } from "react";
-import { CloudRain, Download, Link2, RefreshCw, Satellite, Upload } from "lucide-react";
+import { useState } from "react";
+import { CloudRain, Link2, RefreshCw, Satellite } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -16,7 +16,6 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { useModuleForm } from "@/hooks/useModuleForm";
-import { downloadBmkgRainfallTemplate, parseBmkgRainfallFile } from "@/lib/sni/bmkgImport";
 import { INDONESIAN_CITIES, RUNOFF_COEFFICIENTS } from "@/lib/sni/presets";
 import { drainageSchema } from "@/lib/sni/schemas";
 import type { DrainageInput, DrainageResult, GlobalProjectConfig } from "@/lib/sni/types";
@@ -25,6 +24,7 @@ import {
   getSelectedRainfallIntensityMmHr,
 } from "@/lib/sni/weatherArchive";
 import { formatNum } from "@/lib/utils";
+import { BmkgDocumentsTable } from "./BmkgDocumentsTable";
 import { FieldRow } from "./FieldRow";
 import { FormulaStepsAccordion } from "./FormulaStepsAccordion";
 import { MetricBox } from "./MetricBox";
@@ -55,9 +55,7 @@ export function Module7Drainage({
   } = useModuleForm(drainageSchema, value, onChange);
 
   const [isLoadingSatelit, setIsLoadingSatelit] = useState(false);
-  const [isParsingBmkg, setIsParsingBmkg] = useState(false);
   const [sourceError, setSourceError] = useState<string | null>(null);
-  const bmkgInputRef = useRef<HTMLInputElement>(null);
 
   const city =
     INDONESIAN_CITIES.find((c) => c.id === (globalConfig?.cityId ?? "gorontalo")) ??
@@ -85,29 +83,6 @@ export function Module7Drainage({
       );
     } finally {
       setIsLoadingSatelit(false);
-    }
-  };
-
-  const handleUploadBmkg = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file || !globalConfig || !onChangeGlobalConfig) return;
-    setSourceError(null);
-    setIsParsingBmkg(true);
-    try {
-      const data = await parseBmkgRainfallFile(file, city);
-      const nextMmHr = getSelectedRainfallIntensityMmHr(data, city.defaultIntensityMmHr);
-      onChangeGlobalConfig({
-        ...globalConfig,
-        rainfallIntensityMmHr: nextMmHr,
-        historicalClimate: data,
-      });
-    } catch (err) {
-      setSourceError(
-        err instanceof Error ? err.message : "Gagal membaca file CSV/Excel BMKG."
-      );
-    } finally {
-      setIsParsingBmkg(false);
-      e.target.value = "";
     }
   };
 
@@ -162,14 +137,14 @@ export function Module7Drainage({
                   </Badge>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                <div className="space-y-2">
                   <Button
                     type="button"
                     variant="outline"
                     size="sm"
-                    disabled={isLoadingSatelit || isParsingBmkg}
+                    disabled={isLoadingSatelit}
                     onClick={handleFetchSatelit}
-                    className={`h-8 justify-start px-2 text-[11px] ${
+                    className={`h-8 w-full justify-start px-2.5 text-[11px] ${
                       isSatelitActive
                         ? "border-sky-600 bg-sky-600 text-white hover:bg-sky-700"
                         : "bg-white border-sky-300 text-sky-900 hover:bg-sky-50"
@@ -181,46 +156,18 @@ export function Module7Drainage({
                       <Satellite className="h-3.5 w-3.5 shrink-0" />
                     )}
                     <span className="truncate">
-                      {isLoadingSatelit ? "Mengambil..." : "1. Satelit Open-Meteo (10 Thn)"}
+                      {isLoadingSatelit
+                        ? "Mengambil Citra Satelit 10 Tahun..."
+                        : "1. Gunakan Citra Satelit Open-Meteo (10 Tahun)"}
                     </span>
                   </Button>
 
-                  <div className="flex items-center gap-1">
-                    <input
-                      ref={bmkgInputRef}
-                      type="file"
-                      accept=".csv,.xlsx,.xls"
-                      onChange={handleUploadBmkg}
-                      className="hidden"
-                    />
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={isLoadingSatelit || isParsingBmkg}
-                      onClick={() => bmkgInputRef.current?.click()}
-                      className={`h-8 flex-1 justify-start px-2 text-[11px] ${
-                        isBmkgActive
-                          ? "border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700"
-                          : "bg-white border-emerald-300 text-emerald-950 hover:bg-emerald-50"
-                      }`}
-                    >
-                      <Upload className="h-3.5 w-3.5 shrink-0" />
-                      <span className="truncate">
-                        {isParsingBmkg ? "Membaca..." : "2. Add Dokumen (CSV/Excel BMKG)"}
-                      </span>
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => downloadBmkgRainfallTemplate(city.name)}
-                      title="Unduh Template Excel BMKG (.xlsx)"
-                      className="h-8 px-2 bg-white border-slate-300 text-slate-700 hover:bg-slate-50"
-                    >
-                      <Download className="h-3.5 w-3.5" />
-                    </Button>
-                  </div>
+                  <BmkgDocumentsTable
+                    config={globalConfig}
+                    city={city}
+                    onChangeConfig={onChangeGlobalConfig}
+                    compact
+                  />
                 </div>
 
                 {hc && (

@@ -1,7 +1,13 @@
 import * as XLSX from "xlsx";
 import type { CityRainfallPreset } from "./presets";
-import type { HistoricalClimateData, HistoricalYearSummary } from "./types";
+import type {
+  BmkgUploadedDocumentItem,
+  HistoricalClimateData,
+  HistoricalYearSummary,
+} from "./types";
 import { computeMononobeIntensity, summarizeSelectedHistoricalClimate } from "./weatherArchive";
+
+export const MAX_BMKG_DOCUMENTS = 10;
 
 function normalizeHeader(raw: unknown): string {
   return String(raw ?? "")
@@ -40,11 +46,9 @@ function parseDateCell(raw: unknown): { year: number; dateLabel: string } | null
   }
 
   if (typeof raw === "number" && Number.isFinite(raw)) {
-    // Jika angka berupa tahun langsung (1970..2100)
     if (raw >= 1970 && raw <= 2100 && Number.isInteger(raw)) {
       return { year: raw, dateLabel: String(raw) };
     }
-    // Excel serial date
     if (raw > 20000 && raw < 75000) {
       const parsed = XLSX.SSF.parse_date_code(raw);
       if (parsed && parsed.y >= 1970) {
@@ -58,21 +62,18 @@ function parseDateCell(raw: unknown): { year: number; dateLabel: string } | null
   const text = String(raw).trim();
   if (!text) return null;
 
-  // YYYY-MM-DD or YYYY/MM/DD
   let m = text.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
   if (m) {
     const yr = Number(m[1]);
     return { year: yr, dateLabel: `${yr}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}` };
   }
 
-  // DD-MM-YYYY or DD/MM/YYYY (format ekspor standar BMKG Data Online)
   m = text.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})/);
   if (m) {
     const yr = Number(m[3]);
     return { year: yr, dateLabel: `${yr}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}` };
   }
 
-  // Hanya tahun 4 digit
   m = text.match(/^((?:19|20)\d{2})$/);
   if (m) {
     const yr = Number(m[1]);
@@ -82,24 +83,23 @@ function parseDateCell(raw: unknown): { year: number; dateLabel: string } | null
   return null;
 }
 
-export async function parseBmkgRainfallFile(
+export async function parseBmkgDocumentItem(
   file: File,
   city: CityRainfallPreset
-): Promise<HistoricalClimateData> {
+): Promise<BmkgUploadedDocumentItem> {
   const buf = await file.arrayBuffer();
   const workbook = XLSX.read(buf, { type: "array", cellDates: true });
   const sheetName = workbook.SheetNames[0];
   if (!sheetName) {
-    throw new Error("File CSV/Excel BMKG kosong atau tidak memiliki worksheet.");
+    throw new Error(`File "${file.name}" kosong atau tidak memiliki worksheet.`);
   }
 
   const sheet = workbook.Sheets[sheetName];
   const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: "" });
   if (!rows || rows.length < 2) {
-    throw new Error("File CSV/Excel tidak berisi baris data curah hujan yang valid.");
+    throw new Error(`File "${file.name}" tidak berisi baris data curah hujan yang valid.`);
   }
 
-  // Deteksi metadata stasiun BMKG di baris atas & baris header kolom
   let stationName: string | undefined;
   let headerRowIdx = -1;
   let dateCol = -1;
@@ -117,7 +117,9 @@ export async function parseBmkgRainfallFile(
     }
 
     const norms = row.map(normalizeHeader);
-    const foundDate = norms.findIndex((h) => /^(?:tanggal|tgl|date|waktu|time)$/.test(h) || h.includes("tanggal"));
+    const foundDate = norms.findIndex(
+      (h) => /^(?:tanggal|tgl|date|waktu|time)$/.test(h) || h.includes("tanggal")
+    );
     const foundYear = norms.findIndex((h) => /^(?:tahun|year|thn)$/.test(h));
     const foundRain = norms.findIndex(
       (h) =>
@@ -159,7 +161,7 @@ export async function parseBmkgRainfallFile(
 
   if (headerRowIdx === -1) {
     throw new Error(
-      "Kolom tanggal/tahun dan curah hujan (TANGGAL & RR / Curah Hujan / R24) tidak ditemukan. Gunakan format ekspor BMKG Data Online atau unduh Template BMKG."
+      `Kolom tanggal/tahun & curah hujan (TANGGAL/RR/R24) tidak ditemukan pada "${file.name}".`
     );
   }
 
@@ -199,7 +201,6 @@ export async function parseBmkgRainfallFile(
     const row = rows[r] ?? [];
     if (!row || row.length === 0) continue;
 
-    // Stop jika sudah masuk blok keterangan BMKG di bawah tabel
     const firstCellText = String(row[0] ?? "").trim();
     if (/^keterangan\b/i.test(firstCellText)) break;
 
@@ -258,22 +259,18 @@ export async function parseBmkgRainfallFile(
   const sortedYears = Array.from(byYear.entries()).sort(([a], [b]) => a - b);
   if (sortedYears.length === 0) {
     throw new Error(
-      "Tidak ada baris curah hujan valid yang terbaca dari file ini (pastikan data bukan hanya kode 8888/9999)."
+      `Tidak ada baris curah hujan valid di "${file.name}" (pastikan isi bukan hanya 8888/9999).`
     );
   }
 
-  // Batasi maksimal 10 tahun terakhir jika file BMKG berisi >10 tahun
   const recentYears = sortedYears.slice(-10);
-
   const breakdown: HistoricalYearSummary[] = recentYears.map(([year, b]) => {
     const annual = Number(b.annualRainfallMm.toFixed(1));
-    // Jika file hanya berisi 1 baris total tahunan tanpa kolom R24, estimasi R24 konservatif 6.5% hujan tahunan (atau 120 mm)
     const maxDailyRaw =
       b.daysAnalyzed <= 12 && r24Col === -1 && b.annualRainfallMm > 300
         ? Math.max(40, Number((annual * 0.065).toFixed(1)))
         : b.maxDailyRainfallMm;
     const maxDaily = Number(maxDailyRaw.toFixed(1));
-
     const mono5 =
       b.explicitIntensityMmHr > 0
         ? Number(b.explicitIntensityMmHr.toFixed(1))
@@ -297,12 +294,112 @@ export async function parseBmkgRainfallFile(
     };
   });
 
-  const allYears = breakdown.map((y) => y.year);
-  const base: HistoricalClimateData = {
-    source: `Input Manual File BMKG (${file.name})`,
-    sourceKind: "BMKG_FILE",
-    uploadedFileName: file.name,
+  const firstYr = breakdown[0].year;
+  const lastYr = breakdown[breakdown.length - 1].year;
+  const yearsLabel = firstYr === lastYr ? String(firstYr) : `${firstYr}–${lastYr}`;
+  const maxDailyRainfallMm = Math.max(...breakdown.map((b) => b.maxDailyRainfallMm));
+  const mononobe5MinMmHr = Math.max(...breakdown.map((b) => b.mononobe5MinMmHr));
+  const annualRainfallMm = Number(
+    (breakdown.reduce((s, b) => s + b.annualRainfallMm, 0) / breakdown.length).toFixed(1)
+  );
+  const daysAnalyzed = breakdown.reduce((s, b) => s + b.daysAnalyzed, 0);
+  const maxOutdoorTempC = hasAnyTemperature
+    ? Math.max(...breakdown.map((b) => b.maxOutdoorTempC))
+    : undefined;
+
+  return {
+    id: `bmkg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    fileName: file.name,
     stationName,
+    enabled: true,
+    yearsLabel,
+    daysAnalyzed,
+    annualRainfallMm,
+    maxDailyRainfallMm: Number(maxDailyRainfallMm.toFixed(1)),
+    mononobe5MinMmHr: Number(mononobe5MinMmHr.toFixed(1)),
+    hasTemperatureData: hasAnyTemperature,
+    maxOutdoorTempC,
+    yearlyBreakdown: breakdown,
+  };
+}
+
+/**
+ * Menggabungkan hingga 10 dokumen BMKG tercentang menjadi 1 objek HistoricalClimateData.
+ */
+export function mergeBmkgDocumentsToClimate(
+  docs: BmkgUploadedDocumentItem[],
+  city: CityRainfallPreset,
+  prevClimate?: HistoricalClimateData
+): HistoricalClimateData {
+  const cappedDocs = docs.slice(0, MAX_BMKG_DOCUMENTS);
+  const enabledDocs = cappedDocs.filter((d) => d.enabled);
+  const activeDocs = enabledDocs.length > 0 ? enabledDocs : cappedDocs.slice(0, 1);
+
+  const yearMap = new Map<number, HistoricalYearSummary>();
+  let anyTemp = false;
+
+  for (const doc of activeDocs) {
+    if (doc.hasTemperatureData) anyTemp = true;
+    for (const yrRow of doc.yearlyBreakdown) {
+      const existing = yearMap.get(yrRow.year);
+      if (!existing) {
+        yearMap.set(yrRow.year, { ...yrRow });
+      } else {
+        const mergedDaily = Math.max(existing.maxDailyRainfallMm, yrRow.maxDailyRainfallMm);
+        const mergedDate =
+          yrRow.maxDailyRainfallMm >= existing.maxDailyRainfallMm
+            ? yrRow.maxDailyDate
+            : existing.maxDailyDate;
+        const mergedTemp = Math.max(existing.maxOutdoorTempC, yrRow.maxOutdoorTempC);
+        const mergedTempDate =
+          yrRow.maxOutdoorTempC >= existing.maxOutdoorTempC
+            ? yrRow.maxTempDate
+            : existing.maxTempDate;
+
+        yearMap.set(yrRow.year, {
+          year: yrRow.year,
+          daysAnalyzed: existing.daysAnalyzed + yrRow.daysAnalyzed,
+          annualRainfallMm: Number((existing.annualRainfallMm + yrRow.annualRainfallMm).toFixed(1)),
+          maxDailyRainfallMm: Number(mergedDaily.toFixed(1)),
+          maxDailyDate: mergedDate,
+          maxHourlyRainfallMmHr: Number(
+            Math.max(existing.maxHourlyRainfallMmHr, yrRow.maxHourlyRainfallMmHr).toFixed(1)
+          ),
+          mononobe5MinMmHr: Number(
+            Math.max(existing.mononobe5MinMmHr, yrRow.mononobe5MinMmHr).toFixed(1)
+          ),
+          mononobe15MinMmHr: Number(
+            Math.max(existing.mononobe15MinMmHr, yrRow.mononobe15MinMmHr).toFixed(1)
+          ),
+          mononobe60MinMmHr: Number(
+            Math.max(existing.mononobe60MinMmHr, yrRow.mononobe60MinMmHr).toFixed(1)
+          ),
+          maxOutdoorTempC: Number(mergedTemp.toFixed(1)),
+          maxTempDate: mergedTempDate,
+        });
+      }
+    }
+  }
+
+  const breakdown = Array.from(yearMap.values())
+    .sort((a, b) => a.year - b.year)
+    .slice(-10);
+
+  const allYears = breakdown.map((b) => b.year);
+  const stations = Array.from(
+    new Set(activeDocs.map((d) => d.stationName).filter((v): v is string => Boolean(v)))
+  );
+  const fileLabel =
+    activeDocs.length === 1
+      ? activeDocs[0].fileName
+      : `${activeDocs.length} Dokumen BMKG (${activeDocs.map((d) => d.yearsLabel).join(", ")})`;
+
+  const base: HistoricalClimateData = {
+    source: `Input Manual File BMKG (${fileLabel})`,
+    sourceKind: "BMKG_FILE",
+    uploadedFileName: fileLabel,
+    stationName: stations.length > 0 ? stations[0] : undefined,
+    bmkgDocuments: cappedDocs,
     cityId: city.id,
     cityName: city.name,
     year: breakdown[breakdown.length - 1].year,
@@ -321,13 +418,56 @@ export async function parseBmkgRainfallFile(
     fetchedAtIso: new Date().toISOString(),
     yearlyBreakdown: breakdown,
     selectedYears: allYears,
-    statBasis: "EXTREME_MAX",
-    rainfallMode: "MONONOBE_5MIN",
-    useRainfallData: true,
-    useTemperatureData: hasAnyTemperature,
+    statBasis: prevClimate?.statBasis ?? "EXTREME_MAX",
+    rainfallMode: prevClimate?.rainfallMode ?? "MONONOBE_5MIN",
+    useRainfallData: enabledDocs.length > 0 ? (prevClimate?.useRainfallData ?? true) : false,
+    useTemperatureData: prevClimate?.useTemperatureData ?? anyTemp,
   };
 
   return summarizeSelectedHistoricalClimate(base, city.outdoorDesignTempC);
+}
+
+/**
+ * Menambahkan 1 atau beberapa file CSV/Excel BMKG ke daftar dokumen (maksimal 10 dokumen).
+ */
+export async function appendBmkgFilesToClimate(
+  files: FileList | File[],
+  existingClimate: HistoricalClimateData | undefined,
+  city: CityRainfallPreset
+): Promise<{ climate: HistoricalClimateData; warnings: string[] }> {
+  const currentDocs =
+    existingClimate?.sourceKind === "BMKG_FILE" ? existingClimate.bmkgDocuments ?? [] : [];
+  const availableSlots = MAX_BMKG_DOCUMENTS - currentDocs.length;
+  if (availableSlots <= 0) {
+    throw new Error(`Maksimal ${MAX_BMKG_DOCUMENTS} dokumen BMKG dapat ditambahkan dalam tabel.`);
+  }
+
+  const incomingList = Array.from(files);
+  const warnings: string[] = [];
+  const filesToParse = incomingList.slice(0, availableSlots);
+  if (incomingList.length > availableSlots) {
+    warnings.push(
+      `Hanya ${availableSlots} file pertama yang ditambahkan karena batas maksimal tabel adalah ${MAX_BMKG_DOCUMENTS} dokumen.`
+    );
+  }
+
+  const parsedItems: BmkgUploadedDocumentItem[] = [];
+  for (const file of filesToParse) {
+    const item = await parseBmkgDocumentItem(file, city);
+    parsedItems.push(item);
+  }
+
+  const nextDocs = [...currentDocs, ...parsedItems].slice(0, MAX_BMKG_DOCUMENTS);
+  const climate = mergeBmkgDocumentsToClimate(nextDocs, city, existingClimate);
+  return { climate, warnings };
+}
+
+export async function parseBmkgRainfallFile(
+  file: File,
+  city: CityRainfallPreset
+): Promise<HistoricalClimateData> {
+  const item = await parseBmkgDocumentItem(file, city);
+  return mergeBmkgDocumentsToClimate([item], city);
 }
 
 /**
@@ -337,7 +477,9 @@ export function downloadBmkgRainfallTemplate(cityName: string) {
   const wb = XLSX.utils.book_new();
   const sampleRows: (string | number)[][] = [
     [`STASIUN METEOROLOGI BMKG - ${cityName.toUpperCase()}`],
-    ["Catatan: Anda dapat menempelkan langsung hasil unduhan Excel/CSV dari dataonline.bmkg.go.id (kode 8888/9999 otomatis diabaikan)."],
+    [
+      "Catatan: Anda dapat menempelkan langsung hasil unduhan Excel/CSV dari dataonline.bmkg.go.id (kode 8888/9999 otomatis diabaikan) atau unggah hingga 10 file terpisah ke dalam tabel.",
+    ],
     [],
     ["TANGGAL", "RR", "TX"],
     ["01-01-2021", 45.2, 32.8],

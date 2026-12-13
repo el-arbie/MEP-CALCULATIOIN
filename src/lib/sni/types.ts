@@ -133,11 +133,27 @@ export interface HistoricalYearSummary {
 
 export type HistoricalSourceKind = "OPEN_METEO" | "BMKG_FILE";
 
+export interface BmkgUploadedDocumentItem {
+  id: string;
+  fileName: string;
+  stationName?: string;
+  enabled: boolean;
+  yearsLabel: string;
+  daysAnalyzed: number;
+  annualRainfallMm: number;
+  maxDailyRainfallMm: number;
+  mononobe5MinMmHr: number;
+  hasTemperatureData: boolean;
+  maxOutdoorTempC?: number;
+  yearlyBreakdown: HistoricalYearSummary[];
+}
+
 export interface HistoricalClimateData {
   source: string;
   sourceKind?: HistoricalSourceKind;
   uploadedFileName?: string;
   stationName?: string;
+  bmkgDocuments?: BmkgUploadedDocumentItem[];
   cityId: string;
   cityName: string;
   year: number;
