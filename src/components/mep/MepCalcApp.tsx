@@ -102,6 +102,7 @@ import { ModuleL16Ottv } from "./ModuleL16Ottv";
 import { ModuleL17Bgh } from "./ModuleL17Bgh";
 import { ModuleL18Co2Sensor } from "./ModuleL18Co2Sensor";
 import { ModuleRttv } from "./ModuleRttv";
+import { ModuleWaterBalance } from "./ModuleWaterBalance";
 import { PrintableReportSheet } from "./PrintableReportSheet";
 
 type ModuleTabId =
@@ -123,6 +124,7 @@ type ModuleTabId =
   | "elevator"
   | "ottv"
   | "rttv"
+  | "water_balance"
   | "bgh"
   | "co2_ventilation"
   | "history";
@@ -154,6 +156,7 @@ const NAV_ITEMS: {
   { id: "co2_ventilation", code: "CO₂", label: "Sensor CO2 & DCV", sni: "Permen PUPR 21/2021 · SNI 6390", icon: Wind },
   { id: "ottv", code: "L-16", label: "OTTV Selubung", sni: "SNI 6389:2020", icon: Sun },
   { id: "rttv", code: "RTTV", label: "RTTV Atap", sni: "SNI 6389:2020", icon: Layers },
+  { id: "water_balance", code: "W-BAL", label: "Neraca Air BGH", sni: "SNI 8153 · PUPR 21/2021", icon: Droplets },
   { id: "bgh", code: "L-17", label: "Audit BGH (31 Item)", sni: "Permen PUPR 21/2021", icon: Leaf },
 ];
 
@@ -1513,6 +1516,24 @@ export function MepCalcApp() {
                 projectName={committedInputs.global.projectName}
                 projectLocation={committedInputs.global.projectLocation}
                 syncedRoofAreaM2={computed.stats.totalRoofAreaM2}
+              />
+            )}
+
+            {activeTab === "water_balance" && (
+              <ModuleWaterBalance
+                projectName={committedInputs.global.projectName}
+                projectLocation={committedInputs.global.projectLocation}
+                typology={committedInputs.global.typology}
+                populationCount={committedInputs.global.populationCount}
+                totalFloorAreaM2={computed.stats.totalBuildingAreaM2}
+                roofAreaM2={computed.drainageInput.catchmentAreaM2}
+                dailyRainfallMmDay={
+                  committedInputs.global.historicalClimate?.annualRainfallMm
+                    ? Number(
+                        (committedInputs.global.historicalClimate.annualRainfallMm / 365).toFixed(1)
+                      )
+                    : undefined
+                }
               />
             )}
 
