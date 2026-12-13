@@ -55,10 +55,29 @@ import {
 } from "@/lib/sni/defaults";
 import {
   loadEffectiveBghReportData,
+  type AcSystemKind,
   type BghMepSyncSnapshot,
 } from "@/lib/sni/bgh";
+import {
+  CO2_STORAGE_KEY,
+  createDefaultCo2Config,
+  evaluateCo2Ventilation,
+  type Co2ProjectConfig,
+} from "@/lib/sni/co2Ventilation";
 import { exportEngineeringReportPdf, type PdfExportPayload } from "@/lib/sni/exportPdf";
 import { exportEngineeringReportWord } from "@/lib/sni/exportWord";
+import {
+  calculateRttv,
+  createDefaultRttvConfig,
+  RTTV_STORAGE_KEY,
+  type RttvProjectConfig,
+} from "@/lib/sni/rttv";
+import {
+  calculateWaterBalance,
+  createDefaultWaterBalanceInput,
+  WATER_BALANCE_STORAGE_KEY,
+  type WaterBalanceInput,
+} from "@/lib/sni/waterBalance";
 import {
   clearAllHistoryEntries,
   deleteHistoryEntry,
@@ -967,44 +986,179 @@ export function MepCalcApp() {
     (
       globalConfig: GlobalProjectConfig,
       res: ReturnType<typeof computeAllModulesFromInputs>
-    ): BghMepSyncSnapshot => ({
-      projectName: globalConfig.projectName,
-      location: globalConfig.projectLocation,
-      buildingTypology: globalConfig.typology,
-      totalFloorAreaM2: res.stats.totalBuildingAreaM2,
-      floorCount: res.stats.maxFloorCount,
-      mainElectricalKva: res.electricalResult.totalApparentKva,
-      ottvWm2: Number(res.ottvResult.overallOttvWm2.toFixed(2)),
-      wwrPercent: Number(
+    ): BghMepSyncSnapshot => {
+      const ottvVal = Number(res.ottvResult.overallOttvWm2.toFixed(2));
+      const wwrVal = Number(
         (globalConfig.cadBimAnalysis?.enabled
           ? globalConfig.cadBimAnalysis.metrics.windowWallRatioPct
           : res.ottvResult.averageWwrPercent
         ).toFixed(1)
-      ),
-      rainCatchmentM2: res.drainageInput.catchmentAreaM2,
-      rainRetentionM3: Number(res.drainageResult.srahFloodVolumeM3.toFixed(2)),
-      rainDurationHr: res.drainageInput.rainDurationHr,
-      srahRequiredUnits: res.drainageResult.srahRequiredUnits,
-      hasPassiveVentilationRooms: res.hvacResult.roomResults?.some(
-        (r) => r.recommendedAcUnit.includes("Exhaust") || r.recommendedAcUnit.includes("Terbuka")
-      )
-        ? true
-        : undefined,
-      acTempC: res.hvacInput.indoorTempC,
-      hasFreshAirSupply:
-        res.hvacResult.totalFreshAirCfm > 0 && res.hvacInput.freshAirCfmPerPerson > 0,
-      lightingPass: res.lightingResult.sniStatus === "PASS",
-      lightingLpdWm2: res.lightingResult.lpdWattPerM2,
-      lightingMaxLpdWm2: res.lightingResult.maxLpdLimit,
-      lightingAreaM2: res.lightingResult.areaM2,
-      lightingTotalKw: res.lightingResult.totalBuildingLightingKw,
-      hvacCompressorKw: res.hvacResult.estimatedCompressorElecKw,
-      hvacTotalTr: res.hvacResult.totalCoolingTr,
-      hasElevatorAnalysis: res.elevatorResult.finalUnitCount >= 0,
-      elevatorVvvf: res.elevatorInput.driveType !== "HYDRAULIC",
-      pdamActive: res.waterInput.pdamSupplyRatio > 0 && res.waterResult.pdamSupplyQsM3 > 0,
-      hasBioStp: res.sanitationInput.systemType === "BIO_STP",
-    }),
+      );
+
+      // 1. Hitung sistem AC & COP terukur dari L-09
+      const totalTr = res.hvacResult.totalCoolingTr;
+      const compKw = res.hvacResult.estimatedCompressorElecKw;
+      const acRecommendedType: AcSystemKind =
+        totalTr < 5
+          ? "SPLIT_INVERTER"
+          : totalTr <= 35
+            ? "VRV_VRF"
+            : "CHILLER_AIR_COOLED";
+      const acDerivedCop =
+        compKw > 0 && totalTr > 0 ? Number(((totalTr * 3.517) / compKw).toFixed(2)) : 3.4;
+
+      // 2. Hitung ruang < 30 m² & zonasi pencahayaan dari L-10
+      const roomList = res.lightingResult.roomResults ?? [];
+      const lightingTotalRoomsCount =
+        roomList.length > 0
+          ? res.lightingResult.totalImportedRoomsQty
+          : Math.max(1, res.lightingResult.totalImportedRoomsQty);
+      const lightingSmallRoomsCount =
+        roomList.length > 0
+          ? roomList.reduce((acc, r) => (r.areaM2 < 30 ? acc + r.quantity : acc), 0)
+          : res.lightingResult.areaM2 < 30
+            ? res.lightingResult.totalImportedRoomsQty
+            : 0;
+
+      // 3. Hitung estimasi penghematan energi listrik berbobot dari L-09, L-10, L-12, L-15, L-16
+      const totalConnKw = Math.max(1, res.electricalResult.totalConnectedKw);
+      const lightingShare = res.lightingResult.totalBuildingLightingKw / totalConnKw;
+      const hvacShare = compKw / totalConnKw;
+      const liftShare = res.elevatorResult.totalDemandKw / totalConnKw;
+
+      const lpdMax = res.lightingResult.maxLpdLimit;
+      const lpdActual = res.lightingResult.lpdWattPerM2;
+      const lpdSavRatio = lpdMax > 0 && lpdActual < lpdMax ? (lpdMax - lpdActual) / lpdMax : 0;
+
+      const tempDeltaAbove23 = Math.max(0, res.hvacInput.indoorTempC - 23);
+      const acSetpointSavRatio = Math.min(0.18, tempDeltaAbove23 * 0.045);
+      const ottvEnvelopeSavRatio =
+        ottvVal < 35 ? Math.min(0.12, ((35 - ottvVal) / 35) * 0.25) : 0;
+      const vvvfActive = res.elevatorInput.driveType !== "HYDRAULIC";
+      const liftSavRatio = vvvfActive && res.elevatorResult.finalUnitCount > 0 ? 0.25 : 0;
+
+      const weightedElecSavingsPct = Number(
+        Math.min(
+          60,
+          Math.max(
+            0,
+            (lightingShare * lpdSavRatio +
+              hvacShare * (acSetpointSavRatio + ottvEnvelopeSavRatio) +
+              liftShare * liftSavRatio) *
+              100
+          )
+        ).toFixed(1)
+      );
+
+      // 4. Hitung rekomendasi kapasitas PLTS Atap dari luas atap L-01 & daya L-12
+      const roofArea = Math.max(0, res.stats.totalRoofAreaM2);
+      const roofCapKwp = roofArea * 0.35 * 0.16; // 35% luas atap efektif × 160 Wp/m²
+      const targetGridKwp = Math.max(2, res.electricalResult.totalApparentKva * 0.8 * 0.1);
+      const recommendedSolarKwp =
+        roofArea >= 25 ? Number(Math.min(roofCapKwp, targetGridKwp).toFixed(1)) : 0;
+
+      // 5. Hitung baseline Neraca Air, RTTV, & Sensor CO2 yang tersinkronisasi dgn proyek
+      const defaultWbInput = createDefaultWaterBalanceInput({
+        projectName: globalConfig.projectName,
+        location: globalConfig.projectLocation,
+        typology: globalConfig.typology,
+        populationCount: res.waterInput.occupantsCount,
+        totalFloorAreaM2: res.stats.totalBuildingAreaM2,
+        roofAreaM2: res.stats.totalRoofAreaM2,
+        dailyRainfallMmDay: Math.max(3, Number((globalConfig.rainfallIntensityMmHr / 18).toFixed(1))),
+      });
+      const defaultWbRes = calculateWaterBalance(defaultWbInput);
+      const defaultRecycleFuncs: string[] = [];
+      if (defaultWbRes.demandFlushingM3Day > 0) defaultRecycleFuncs.push("flushing_toilet");
+      if (defaultWbRes.gardenM3Day > 0) defaultRecycleFuncs.push("irigasi_lanskap");
+      if (defaultWbRes.coolingTowerM3Day > 0) defaultRecycleFuncs.push("cooling_tower");
+      if (defaultWbRes.cleaningM3Day > 0) defaultRecycleFuncs.push("cuci_kendaraan_jalan");
+
+      const defaultRttvRes = calculateRttv(
+        createDefaultRttvConfig({
+          projectName: globalConfig.projectName,
+          location: globalConfig.projectLocation,
+          totalRoofAreaM2: res.stats.totalRoofAreaM2,
+        }).zones
+      );
+
+      const defaultCo2Summary = evaluateCo2Ventilation(
+        createDefaultCo2Config({
+          projectName: globalConfig.projectName,
+          location: globalConfig.projectLocation,
+        }).zones
+      );
+
+      // 6. Hitung estimasi jumlah water fixture dari populasi L-02 & lantai
+      const occupants = Math.max(1, res.waterInput.occupantsCount);
+      const totalFixturesEstimated = Math.max(
+        res.stats.maxFloorCount * 4,
+        Math.ceil(occupants / 8)
+      );
+      const efficientFixturesEstimated = Math.ceil(totalFixturesEstimated * 0.8);
+
+      return {
+        projectName: globalConfig.projectName,
+        location: globalConfig.projectLocation,
+        buildingTypology: globalConfig.typology,
+        totalFloorAreaM2: res.stats.totalBuildingAreaM2,
+        floorCount: res.stats.maxFloorCount,
+        roofAreaM2: res.stats.totalRoofAreaM2,
+        occupantsCount: occupants,
+        mainElectricalKva: res.electricalResult.totalApparentKva,
+        ottvWm2: ottvVal,
+        wwrPercent: wwrVal,
+        rttvWm2: Number(defaultRttvRes.overallRttvWm2.toFixed(2)),
+        rainCatchmentM2: res.drainageInput.catchmentAreaM2,
+        rainRetentionM3: Number(res.drainageResult.srahFloodVolumeM3.toFixed(2)),
+        rainDurationHr: res.drainageInput.rainDurationHr,
+        srahRequiredUnits: res.drainageResult.srahRequiredUnits,
+        hasPassiveVentilationRooms:
+          res.hvacResult.roomResults?.some(
+            (r) => r.recommendedAcUnit.includes("Exhaust") || r.recommendedAcUnit.includes("Terbuka")
+          ) || res.hvacResult.exhaustAirCmh > 0
+            ? true
+            : undefined,
+        acTempC: res.hvacInput.indoorTempC,
+        hvacIndoorRhPercent: 60,
+        hvacExhaustCmh: res.hvacResult.exhaustAirCmh,
+        acRecommendedType,
+        acDerivedCop,
+        hasFreshAirSupply:
+          res.hvacResult.totalFreshAirCfm > 0 && res.hvacInput.freshAirCfmPerPerson > 0,
+        lightingPass: res.lightingResult.sniStatus === "PASS",
+        lightingLpdWm2: res.lightingResult.lpdWattPerM2,
+        lightingMaxLpdWm2: res.lightingResult.maxLpdLimit,
+        lightingAreaM2: res.lightingResult.areaM2,
+        lightingTotalKw: res.lightingResult.totalBuildingLightingKw,
+        lightingTotalRoomsCount,
+        lightingSmallRoomsCount,
+        lightingDaylightZones:
+          wwrVal > 0 && res.lightingResult.totalBuildingLightingKw > 0,
+        hvacCompressorKw: res.hvacResult.estimatedCompressorElecKw,
+        hvacTotalTr: res.hvacResult.totalCoolingTr,
+        hasElevatorAnalysis: res.elevatorResult.finalUnitCount >= 0,
+        elevatorVvvf: vvvfActive,
+        electricalBreakdownCount: res.electricalResult.breakdown.length,
+        estimatedEnergySavingsPct: weightedElecSavingsPct,
+        recommendedSolarKwp,
+        pdamActive: res.waterInput.pdamSupplyRatio > 0 && res.waterResult.pdamSupplyQsM3 > 0,
+        waterDemandM3Day: defaultWbRes.totalDemandM3Day,
+        waterPrimaryM3Day: defaultWbRes.primarySupplyM3Day,
+        waterSavingsPct: Number(defaultWbRes.waterSavingsPct.toFixed(1)),
+        waterRainHarvestActive: defaultWbInput.rainwaterEnabled,
+        waterGreyWaterActive: defaultWbInput.greywaterEnabled,
+        waterRecycleFunctions: defaultRecycleFuncs,
+        totalFixturesEstimated,
+        efficientFixturesEstimated,
+        co2MandatoryZonesCount: defaultCo2Summary.mandatoryZonesCount,
+        co2RequiredSensorsCount: defaultCo2Summary.totalRequiredSensors,
+        hasClosedParkingArea:
+          res.stats.totalBuildingAreaM2 >= 800 || res.stats.maxFloorCount >= 2,
+        stpVolumeM3: res.sanitationResult.totalTankVolumeM3,
+        hasBioStp: res.sanitationInput.systemType === "BIO_STP",
+      };
+    },
     []
   );
 
@@ -1014,6 +1168,55 @@ export function MepCalcApp() {
       res: ReturnType<typeof computeAllModulesFromInputs>
     ): PdfExportPayload => {
       const bghSnapshot = buildBghSyncSnapshot(globalConfig, res);
+      if (typeof window !== "undefined") {
+        try {
+          const wbRaw = window.localStorage.getItem(WATER_BALANCE_STORAGE_KEY);
+          if (wbRaw) {
+            const wbParsed = JSON.parse(wbRaw) as WaterBalanceInput;
+            if (wbParsed && typeof wbParsed.capacityCount === "number") {
+              const wbRes = calculateWaterBalance(wbParsed);
+              const funcs: string[] = [];
+              if (wbRes.demandFlushingM3Day > 0) funcs.push("flushing_toilet");
+              if (wbRes.gardenM3Day > 0) funcs.push("irigasi_lanskap");
+              if (wbRes.coolingTowerM3Day > 0) funcs.push("cooling_tower");
+              if (wbRes.cleaningM3Day > 0) funcs.push("cuci_kendaraan_jalan");
+              bghSnapshot.waterDemandM3Day = wbRes.totalDemandM3Day;
+              bghSnapshot.waterPrimaryM3Day = wbRes.primarySupplyM3Day;
+              bghSnapshot.waterSavingsPct = Number(wbRes.waterSavingsPct.toFixed(1));
+              bghSnapshot.waterRainHarvestActive = wbParsed.rainwaterEnabled;
+              bghSnapshot.waterGreyWaterActive = wbParsed.greywaterEnabled;
+              if (funcs.length > 0) bghSnapshot.waterRecycleFunctions = funcs;
+            }
+          }
+        } catch {
+          // Abaikan localStorage error
+        }
+        try {
+          const co2Raw = window.localStorage.getItem(CO2_STORAGE_KEY);
+          if (co2Raw) {
+            const co2Parsed = JSON.parse(co2Raw) as Co2ProjectConfig;
+            if (co2Parsed && Array.isArray(co2Parsed.zones) && co2Parsed.zones.length > 0) {
+              const co2Summary = evaluateCo2Ventilation(co2Parsed.zones);
+              bghSnapshot.co2MandatoryZonesCount = co2Summary.mandatoryZonesCount;
+              bghSnapshot.co2RequiredSensorsCount = co2Summary.totalRequiredSensors;
+            }
+          }
+        } catch {
+          // Abaikan localStorage error
+        }
+        try {
+          const rttvRaw = window.localStorage.getItem(RTTV_STORAGE_KEY);
+          if (rttvRaw) {
+            const rttvParsed = JSON.parse(rttvRaw) as RttvProjectConfig;
+            if (rttvParsed && Array.isArray(rttvParsed.zones) && rttvParsed.zones.length > 0) {
+              const rttvRes = calculateRttv(rttvParsed.zones);
+              bghSnapshot.rttvWm2 = Number(rttvRes.overallRttvWm2.toFixed(2));
+            }
+          }
+        } catch {
+          // Abaikan localStorage error
+        }
+      }
       const bghReport = loadEffectiveBghReportData(bghSnapshot);
       return {
         global: globalConfig,

@@ -89,6 +89,8 @@ export interface BghMepSyncSnapshot {
   buildingTypology?: string;
   totalFloorAreaM2: number;
   floorCount: number;
+  roofAreaM2?: number;
+  occupantsCount?: number;
   mainElectricalKva: number;
   ottvWm2?: number;
   wwrPercent?: number;
@@ -99,20 +101,39 @@ export interface BghMepSyncSnapshot {
   srahRequiredUnits?: number;
   hasPassiveVentilationRooms?: boolean;
   acTempC?: number;
+  hvacIndoorRhPercent?: number;
+  hvacExhaustCmh?: number;
+  acRecommendedType?: AcSystemKind;
+  acDerivedCop?: number;
   hasFreshAirSupply?: boolean;
   lightingPass?: boolean;
   lightingLpdWm2?: number;
   lightingMaxLpdWm2?: number;
   lightingAreaM2?: number;
   lightingTotalKw?: number;
+  lightingTotalRoomsCount?: number;
+  lightingSmallRoomsCount?: number;
+  lightingDaylightZones?: boolean;
   hvacCompressorKw?: number;
   hvacTotalTr?: number;
   hasElevatorAnalysis?: boolean;
   elevatorVvvf?: boolean;
+  electricalBreakdownCount?: number;
+  estimatedEnergySavingsPct?: number;
+  recommendedSolarKwp?: number;
   pdamActive?: boolean;
   waterDemandM3Day?: number;
   waterPrimaryM3Day?: number;
   waterSavingsPct?: number;
+  waterRainHarvestActive?: boolean;
+  waterGreyWaterActive?: boolean;
+  waterRecycleFunctions?: string[];
+  totalFixturesEstimated?: number;
+  efficientFixturesEstimated?: number;
+  co2MandatoryZonesCount?: number;
+  co2RequiredSensorsCount?: number;
+  hasClosedParkingArea?: boolean;
+  stpVolumeM3?: number;
   hasBioStp?: boolean;
 }
 
@@ -771,6 +792,119 @@ export function applyBghAutoSync(
       ? snapshot.srahRequiredUnits > 0 && snapshot.rainDurationHr >= 2
       : state.items.a01_rainwaterSiteChecked;
 
+  const hasLightingAndElec =
+    (snapshot.lightingTotalKw ?? 0) > 0 && snapshot.mainElectricalKva > 0;
+  const autoOutdoorLight = hasLightingAndElec
+    ? true
+    : state.items.a02_outdoorAutoLight;
+
+  const autoPassiveVent =
+    snapshot.hasPassiveVentilationRooms !== undefined
+      ? snapshot.hasPassiveVentilationRooms
+      : (snapshot.hvacExhaustCmh ?? 0) > 0
+        ? true
+        : state.items.a05_passiveSpaceVentilation;
+
+  const acType: AcSystemKind = snapshot.acRecommendedType ?? state.items.a07_acType;
+  const acStd = AC_EFFICIENCY_STANDARDS[acType];
+  const acCop =
+    snapshot.acDerivedCop !== undefined ? snapshot.acDerivedCop : state.items.a07_acCop;
+  const autoAcEffChecked =
+    acCop !== null && Number.isFinite(acCop)
+      ? acCop >= acStd.minCop
+      : state.items.a07_acEfficiencyChecked;
+
+  const autoSwitchPer30m2 =
+    snapshot.lightingTotalRoomsCount !== undefined
+      ? snapshot.lightingTotalRoomsCount > 0
+      : hasLightingAndElec
+        ? true
+        : state.items.a09_switchPer30m2Checked;
+
+  const autoOccupancySensor = hasLightingAndElec
+    ? true
+    : state.items.a10_occupancySensorChecked;
+
+  const hasDaylight =
+    snapshot.lightingDaylightZones !== undefined
+      ? snapshot.lightingDaylightZones
+      : (snapshot.wwrPercent ?? 0) > 0 && (snapshot.lightingTotalKw ?? 0) > 0;
+
+  const autoSubmeter =
+    snapshot.electricalBreakdownCount !== undefined
+      ? snapshot.electricalBreakdownCount >= 2 && snapshot.mainElectricalKva > 0
+      : snapshot.mainElectricalKva > 0
+        ? true
+        : state.items.b16_submeterChecked;
+
+  const autoSolarKwp =
+    snapshot.recommendedSolarKwp !== undefined
+      ? snapshot.recommendedSolarKwp
+      : state.items.b17_solarKwp;
+  const autoRenewableChecked =
+    snapshot.recommendedSolarKwp !== undefined
+      ? snapshot.recommendedSolarKwp > 0
+      : state.items.b17_renewableChecked;
+
+  const autoRainHarvest =
+    snapshot.waterRainHarvestActive !== undefined
+      ? snapshot.waterRainHarvestActive
+      : snapshot.srahRequiredUnits !== undefined
+        ? snapshot.srahRequiredUnits > 0
+        : state.items.c19_rainwaterHarvestChecked;
+
+  const autoGreyWater =
+    snapshot.waterGreyWaterActive !== undefined
+      ? snapshot.waterGreyWaterActive
+      : state.items.c20_greyWaterChecked;
+
+  const autoBlackWater =
+    snapshot.hasBioStp !== undefined
+      ? snapshot.hasBioStp
+      : state.items.c21_blackWaterChecked;
+
+  const autoWaterActive = (snapshot.waterDemandM3Day ?? 0) > 0;
+
+  const autoCo2Dense =
+    snapshot.co2RequiredSensorsCount !== undefined
+      ? snapshot.co2RequiredSensorsCount > 0 || snapshot.co2MandatoryZonesCount === 0
+      : snapshot.hasFreshAirSupply !== undefined
+        ? snapshot.hasFreshAirSupply
+        : state.items.d26_co2SensorDenseChecked;
+
+  const autoCoParking =
+    snapshot.hasClosedParkingArea !== undefined
+      ? snapshot.hasClosedParkingArea
+      : snapshot.totalFloorAreaM2 > 0
+        ? true
+        : state.items.d27_coSensorParkingChecked;
+
+  const autoRefrigerant: RefrigerantKind =
+    acType === "CHILLER_WATER_COOLED" || acType === "CHILLER_AIR_COOLED"
+      ? "R134A"
+      : acType === "VRV_VRF"
+        ? "R410A"
+        : "R32";
+
+  const autoPreTreatment =
+    snapshot.stpVolumeM3 !== undefined
+      ? snapshot.stpVolumeM3 > 0
+      : snapshot.hasBioStp !== undefined
+        ? true
+        : state.items.e29_preTreatmentChecked;
+
+  const autoEffluentStd =
+    snapshot.hasBioStp !== undefined
+      ? snapshot.hasBioStp
+      : state.items.e31_effluentStandardChecked;
+
+  const autoRecycleFuncs =
+    snapshot.waterRecycleFunctions && snapshot.waterRecycleFunctions.length > 0
+      ? snapshot.waterRecycleFunctions
+      : snapshot.hasBioStp
+        ? ["flushing_toilet", "irigasi_lanskap"]
+        : state.items.e31_recycleFunctions;
+
   return {
     ...state,
     project: {
@@ -785,19 +919,31 @@ export function applyBghAutoSync(
       a01_rainwaterSiteChecked: autoRainSiteChecked,
       a01_catchmentAreaM2: snapshot.rainCatchmentM2 ?? state.items.a01_catchmentAreaM2,
       a01_retentionVolumeM3: snapshot.rainRetentionM3 ?? state.items.a01_retentionVolumeM3,
+      a02_outdoorAutoLight: autoOutdoorLight,
       a03_ottvRttvWm2:
         snapshot.ottvWm2 !== undefined ? snapshot.ottvWm2 : state.items.a03_ottvRttvWm2,
       a04_wwrPercent:
         snapshot.wwrPercent !== undefined ? snapshot.wwrPercent : state.items.a04_wwrPercent,
-      a05_passiveSpaceVentilation:
-        snapshot.hasPassiveVentilationRooms !== undefined
-          ? snapshot.hasPassiveVentilationRooms
-          : state.items.a05_passiveSpaceVentilation,
+      a05_passiveSpaceVentilation: autoPassiveVent,
       a06_acTempC: snapshot.acTempC ?? state.items.a06_acTempC,
+      a06_acRhPercent: snapshot.hvacIndoorRhPercent ?? state.items.a06_acRhPercent ?? 60,
+      a07_acType: acType,
+      a07_acCop: acCop,
+      a07_acEfficiencyChecked: autoAcEffChecked,
       a08_lightingLpdChecked:
         snapshot.lightingPass !== undefined
           ? snapshot.lightingPass
           : state.items.a08_lightingLpdChecked,
+      a09_switchPer30m2Checked: autoSwitchPer30m2,
+      a10_occupancySensorChecked: autoOccupancySensor,
+      a11_daylightGroupingChecked:
+        snapshot.lightingDaylightZones !== undefined || hasLightingAndElec
+          ? hasDaylight
+          : state.items.a11_daylightGroupingChecked,
+      a12_luxSensorDaylightChecked:
+        snapshot.lightingDaylightZones !== undefined || hasLightingAndElec
+          ? hasDaylight
+          : state.items.a12_luxSensorDaylightChecked,
       a13_liftTrafficChecked:
         snapshot.hasElevatorAnalysis !== undefined
           ? snapshot.hasElevatorAnalysis
@@ -806,14 +952,47 @@ export function applyBghAutoSync(
         snapshot.elevatorVvvf !== undefined
           ? snapshot.elevatorVvvf
           : state.items.a14_liftVvvfChecked,
+      a15_energySavingsPercent:
+        snapshot.estimatedEnergySavingsPct !== undefined
+          ? snapshot.estimatedEnergySavingsPct
+          : state.items.a15_energySavingsPercent,
+
+      b16_submeterChecked: autoSubmeter,
+      b17_renewableChecked: autoRenewableChecked,
+      b17_solarKwp: autoSolarKwp,
+
       c18_pdamChecked:
         snapshot.pdamActive !== undefined ? snapshot.pdamActive : state.items.c18_pdamChecked,
+      c19_rainwaterHarvestChecked: autoRainHarvest,
+      c20_greyWaterChecked: autoGreyWater,
+      c20_greyWaterMeterChecked:
+        autoGreyWater !== undefined ? autoGreyWater : state.items.c20_greyWaterMeterChecked,
+      c21_blackWaterChecked: autoBlackWater,
+      c21_blackWaterMeterChecked:
+        autoBlackWater !== undefined ? autoBlackWater : state.items.c21_blackWaterMeterChecked,
+      c22_groundwaterMeterChecked: autoWaterActive
+        ? true
+        : state.items.c22_groundwaterMeterChecked,
+      c23_waterBalanceChecked: autoWaterActive
+        ? true
+        : state.items.c23_waterBalanceChecked,
+      c24_totalFixtures: snapshot.totalFixturesEstimated ?? state.items.c24_totalFixtures,
+      c24_efficientFixtures:
+        snapshot.efficientFixturesEstimated ?? state.items.c24_efficientFixtures,
+
       d25_freshAirChecked:
         snapshot.hasFreshAirSupply !== undefined
           ? snapshot.hasFreshAirSupply
           : state.items.d25_freshAirChecked,
+      d26_co2SensorDenseChecked: autoCo2Dense,
+      d27_coSensorParkingChecked: autoCoParking,
+      d28_refrigerant: autoRefrigerant,
+
+      e29_preTreatmentChecked: autoPreTreatment,
       e30_fullStpChecked:
         snapshot.hasBioStp !== undefined ? snapshot.hasBioStp : state.items.e30_fullStpChecked,
+      e31_effluentStandardChecked: autoEffluentStd,
+      e31_recycleFunctions: autoRecycleFuncs,
     },
   };
 }
