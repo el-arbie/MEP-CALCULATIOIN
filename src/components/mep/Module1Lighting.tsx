@@ -106,6 +106,7 @@ export function Module1Lighting({
   };
 
   const isPass = result.sniStatus === "PASS";
+  const warningRooms = result.warningRoomsCount ?? 0;
   const hasExcelDraft = (value.importedRooms?.length ?? 0) > 0;
   const isExcelResult = result.mode === "EXCEL_ROOMS";
   const isAutoSni = value.autoSelectLampBySni !== false;
@@ -389,17 +390,24 @@ export function Module1Lighting({
                       : `Zona: ${value.roomName} (${formatNum(result.areaM2)} m² × ${value.roomCount} ruang)`}
                   </CardDescription>
                 </div>
-                <Badge
-                  variant={isPass ? "success" : "warning"}
-                  className="text-xs px-2.5 py-1 gap-1.5"
-                >
-                  {isPass ? (
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                  ) : (
-                    <AlertTriangle className="h-3.5 w-3.5" />
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Badge
+                    variant={isPass ? "success" : "warning"}
+                    className="text-xs px-2.5 py-1 gap-1.5"
+                  >
+                    {isPass ? (
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                    ) : (
+                      <AlertTriangle className="h-3.5 w-3.5" />
+                    )}
+                    SNI 6197:2020 — {result.sniStatus}
+                  </Badge>
+                  {isExcelResult && warningRooms > 0 && (
+                    <Badge variant="outline" className="text-[11px] border-amber-300 bg-amber-50 text-amber-800">
+                      {warningRooms} ruang &gt; LPD lokal
+                    </Badge>
                   )}
-                  SNI 6197:2020 — {result.sniStatus}
-                </Badge>
+                </div>
               </div>
             </CardHeader>
             <CardContent className="p-4 space-y-4">
@@ -466,7 +474,13 @@ export function Module1Lighting({
                 <MetricBox
                   label="Margin Konservasi"
                   value={`${result.lpdMarginPercent >= 0 ? "+" : ""}${formatNum(result.lpdMarginPercent, 1)}%`}
-                  subtext={isPass ? "Memenuhi batas energi" : "Melebihi batas LPD SNI"}
+                  subtext={
+                    isPass
+                      ? warningRooms > 0
+                        ? `Lolos gedung (${warningRooms} ruang > LPD lokal)`
+                        : "Memenuhi batas energi gedung"
+                      : "Melebihi batas LPD SNI"
+                  }
                 />
               </div>
 
@@ -578,6 +592,14 @@ export function Module1Lighting({
                       Peringatan Konservasi Energi: Nilai LPD ({formatNum(result.lpdWattPerM2)} W/m²)
                       melebihi batas SNI 6197:2020 ({result.maxLpdLimit} W/m²). Pertimbangkan lampu
                       dengan efikasi lumen/Watt lebih tinggi (≥ 110 lm/W).
+                    </li>
+                  )}
+                  {isPass && isExcelResult && warningRooms > 0 && (
+                    <li className="text-amber-800">
+                      Catatan Optimasi Ruang Lokal: LPD keseluruhan gedung ({formatNum(result.lpdWattPerM2)} W/m²)
+                      sudah memenuhi SNI 6197:2020 (≤ {result.maxLpdLimit} W/m²), namun terdapat{" "}
+                      <strong>{warningRooms} ruangan</strong> yang LPD lokalnya di atas batas ruangan masing-masing
+                      (cek kolom <em>Status</em> pada tabel untuk optimasi daya armatur lokal).
                     </li>
                   )}
                 </ul>

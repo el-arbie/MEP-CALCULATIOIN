@@ -293,6 +293,7 @@ export interface LightingResult {
   lpdWattPerM2: number;
   maxLpdLimit: number;
   sniStatus: "PASS" | "WARNING";
+  warningRoomsCount?: number;
   lpdMarginPercent: number;
   totalRoomTypes: number;
   totalImportedRoomsQty: number;

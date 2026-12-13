@@ -342,8 +342,8 @@ export function calculateLighting(input: LightingInput): LightingResult {
       totalAreaM2 > 0 ? weightedMaxLpdNumerator / totalAreaM2 : input.maxLpdLimit;
     const lpdWattPerM2 = totalAreaM2 > 0 ? totalBuildingLightingW / totalAreaM2 : 0;
     const warningRooms = roomResults.filter((r) => r.sniStatus === "WARNING").length;
-    const sniStatus: "PASS" | "WARNING" =
-      lpdWattPerM2 <= maxLpdLimit && warningRooms === 0 ? "PASS" : "WARNING";
+    const buildingLpdPass = lpdWattPerM2 <= maxLpdLimit;
+    const sniStatus: "PASS" | "WARNING" = buildingLpdPass ? "PASS" : "WARNING";
     const lpdMarginPercent =
       maxLpdLimit > 0 ? ((maxLpdLimit - lpdWattPerM2) / maxLpdLimit) * 100 : 0;
 
@@ -422,9 +422,9 @@ export function calculateLighting(input: LightingInput): LightingResult {
       },
       {
         label: "Audit Lighting Power Density (LPD) Rata-rata Tertimbang",
-        formula: "LPD_gedung = P_total / A_total",
+        formula: "LPD_gedung = P_total / A_total (SNI 6197:2020 Whole Building)",
         substitution: `LPD = ${formatInt(totalBuildingLightingW)} W / ${formatNum(totalAreaM2)} m²`,
-        result: `${formatNum(lpdWattPerM2)} W/m² (Batas tertimbang ${formatNum(maxLpdLimit)} W/m² → ${sniStatus}${warningRooms > 0 ? `, ${warningRooms} ruang WARNING` : ""})`,
+        result: `${formatNum(lpdWattPerM2)} W/m² (Batas tertimbang ${formatNum(maxLpdLimit)} W/m² → ${sniStatus}${warningRooms > 0 ? ` · ${warningRooms} ruang kecil > LPD lokal` : ""})`,
         reference: "SNI 6197:2020 Tabel 1 LPD Maksimum & DIN 18599",
       },
       {
@@ -452,6 +452,7 @@ export function calculateLighting(input: LightingInput): LightingResult {
       lpdWattPerM2,
       maxLpdLimit: Number(maxLpdLimit.toFixed(2)),
       sniStatus,
+      warningRoomsCount: warningRooms,
       lpdMarginPercent,
       totalRoomTypes: roomResults.length,
       totalImportedRoomsQty,
@@ -609,6 +610,7 @@ export function calculateLighting(input: LightingInput): LightingResult {
     lpdWattPerM2: effectiveLpd,
     maxLpdLimit: input.maxLpdLimit,
     sniStatus: effectiveSniStatus,
+    warningRoomsCount: effectiveSniStatus === "PASS" ? 0 : 1,
     lpdMarginPercent,
     totalRoomTypes: 1,
     totalImportedRoomsQty: input.roomCount,
