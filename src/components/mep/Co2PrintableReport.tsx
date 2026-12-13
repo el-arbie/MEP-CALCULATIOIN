@@ -27,7 +27,7 @@ export const Co2PrintableReport = forwardRef<HTMLDivElement, Co2PrintableReportP
             </p>
           </div>
           <div className="text-right font-mono text-[10px] text-slate-600 shrink-0">
-            <div>L-18 · BGH CO₂ &amp; DCV</div>
+            <div>BGH CO₂ &amp; DCV</div>
             <div>Set Point Maks: 1.000 ppm</div>
           </div>
         </div>

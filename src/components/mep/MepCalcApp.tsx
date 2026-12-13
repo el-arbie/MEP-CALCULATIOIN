@@ -148,9 +148,9 @@ const NAV_ITEMS: {
   { id: "fire", code: "L-13", label: "Proteksi Kebakaran", sni: "SNI 03-1745", icon: Flame },
   { id: "low_current", code: "L-14", label: "Arus Lemah (LAL)", sni: "SNI 03-3985 & CCTV", icon: Radio },
   { id: "elevator", code: "L-15", label: "Kebutuhan Lift", sni: "SNI 03-6573-2001", icon: ArrowUpDown },
+  { id: "co2_ventilation", code: "CO₂", label: "Sensor CO2 & DCV", sni: "Permen PUPR 21/2021 · SNI 6390", icon: Wind },
   { id: "ottv", code: "L-16", label: "OTTV Selubung", sni: "SNI 6389:2020", icon: Sun },
   { id: "bgh", code: "L-17", label: "Audit BGH (31 Item)", sni: "Permen PUPR 21/2021", icon: Leaf },
-  { id: "co2_ventilation", code: "L-18", label: "Sensor CO2 & DCV", sni: "Permen PUPR 21/2021 · SNI 6390", icon: Wind },
 ];
 
 function resolveDrainageSyncInput(
