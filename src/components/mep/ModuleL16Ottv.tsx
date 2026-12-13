@@ -1,5 +1,6 @@
 "use client";
 
+import { useMemo } from "react";
 import {
   AlertTriangle,
   Building2,
@@ -23,7 +24,6 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
 import {
   Select,
   SelectContent,
@@ -32,6 +32,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { calculateOttv } from "@/lib/sni/calculations";
 import {
   OTTV_ABSORPTANCE_PRESETS,
   OTTV_GLAZING_PRESETS,
@@ -49,6 +50,7 @@ import type {
 import { formatInt, formatNum } from "@/lib/utils";
 import { FieldRow } from "./FieldRow";
 import { FormulaStepsAccordion } from "./FormulaStepsAccordion";
+import { FreeNumberInput } from "./FreeNumberInput";
 import { MetricBox } from "./MetricBox";
 
 interface ModuleL16OttvProps {
@@ -64,12 +66,13 @@ const ORIENTATION_KEYS: OttvOrientationId[] = ["U", "TL", "T", "TG", "S", "BD", 
 
 export function ModuleL16Ottv({
   value,
-  result,
+  result: _committedResult,
   syncedFloorAreaM2,
   syncedFloorCount,
   syncedWwrPct,
   onChange,
 }: ModuleL16OttvProps) {
+  const result = useMemo(() => calculateOttv(value), [value]);
   const applyMaterialDefaultsToAllFacades = (nextBase: Partial<OttvInput>) => {
     const merged: OttvInput = {
       ...value,
@@ -285,86 +288,63 @@ export function ModuleL16Ottv({
 
             <div className="grid grid-cols-2 gap-3 pt-1 border-t border-slate-100">
               <FieldRow label="Absorbtansi (α)" unit="-">
-                <Input
-                  type="number"
-                  step={0.05}
+                <FreeNumberInput
                   min={0.1}
                   max={1}
                   value={value.wallAbsorptanceAlpha}
-                  onChange={(e) =>
-                    applyMaterialDefaultsToAllFacades({
-                      wallAbsorptanceAlpha: Number(e.target.value) || 0.3,
-                    })
+                  onCommit={(wallAbsorptanceAlpha) =>
+                    applyMaterialDefaultsToAllFacades({ wallAbsorptanceAlpha })
                   }
                 />
               </FieldRow>
               <FieldRow label="Uw Dinding" unit="W/m²K">
-                <Input
-                  type="number"
-                  step={0.05}
+                <FreeNumberInput
                   min={0.1}
                   max={10}
                   value={value.wallUValueWm2K}
-                  onChange={(e) =>
-                    applyMaterialDefaultsToAllFacades({
-                      wallUValueWm2K: Number(e.target.value) || 1.5,
-                    })
+                  onCommit={(wallUValueWm2K) =>
+                    applyMaterialDefaultsToAllFacades({ wallUValueWm2K })
                   }
                 />
               </FieldRow>
               <FieldRow label="TDEk Dinding" unit="K">
-                <Input
-                  type="number"
-                  step={1}
+                <FreeNumberInput
                   min={1}
                   max={30}
+                  integer
                   value={value.tdEkK}
-                  onChange={(e) =>
-                    applyMaterialDefaultsToAllFacades({
-                      tdEkK: Number(e.target.value) || 12,
-                    })
+                  onCommit={(tdEkK) =>
+                    applyMaterialDefaultsToAllFacades({ tdEkK })
                   }
                 />
               </FieldRow>
               <FieldRow label="Uf Kaca" unit="W/m²K">
-                <Input
-                  type="number"
-                  step={0.1}
+                <FreeNumberInput
                   min={0.5}
                   max={10}
                   value={value.windowUValueWm2K}
-                  onChange={(e) =>
-                    applyMaterialDefaultsToAllFacades({
-                      windowUValueWm2K: Number(e.target.value) || 3.8,
-                    })
+                  onCommit={(windowUValueWm2K) =>
+                    applyMaterialDefaultsToAllFacades({ windowUValueWm2K })
                   }
                 />
               </FieldRow>
               <FieldRow label="ΔT Fenestrasi" unit="K" hint="Standar SNI = 5 K">
-                <Input
-                  type="number"
-                  step={0.5}
+                <FreeNumberInput
                   min={1}
                   max={20}
                   value={value.deltaTK}
-                  onChange={(e) =>
-                    applyMaterialDefaultsToAllFacades({
-                      deltaTK: Number(e.target.value) || 5,
-                    })
+                  onCommit={(deltaTK) =>
+                    applyMaterialDefaultsToAllFacades({ deltaTK })
                   }
                 />
               </FieldRow>
               <FieldRow label="SC Kaca Dasar" unit="-">
-                <Input
-                  type="number"
-                  step={0.02}
+                <FreeNumberInput
                   min={0.05}
                   max={1}
                   value={value.shadingCoeffSc}
-                  onChange={(e) =>
-                    applyMaterialDefaultsToAllFacades({
-                      shadingCoeffSc: Number(e.target.value) || 0.42,
-                    })
+                  onCommit={(shadingCoeffSc) =>
+                    applyMaterialDefaultsToAllFacades({ shadingCoeffSc })
                   }
                 />
               </FieldRow>
@@ -559,34 +539,23 @@ export function ModuleL16Ottv({
                       </div>
                     </td>
                     <td className="px-2 py-2 w-28">
-                      <Input
-                        type="number"
+                      <FreeNumberInput
                         min={1}
-                        step={1}
                         className="h-8 text-right font-mono text-xs"
                         value={f.grossWallAreaM2}
-                        onChange={(e) =>
-                          updateFacade(f.id, {
-                            grossWallAreaM2: Math.max(1, Number(e.target.value) || 1),
-                          })
+                        onCommit={(grossWallAreaM2) =>
+                          updateFacade(f.id, { grossWallAreaM2 })
                         }
                       />
                     </td>
                     <td className="px-2 py-2 w-28">
-                      <Input
-                        type="number"
+                      <FreeNumberInput
                         min={0}
-                        step={1}
                         max={f.grossWallAreaM2}
                         className="h-8 text-right font-mono text-xs"
                         value={f.windowAreaM2}
-                        onChange={(e) =>
-                          updateFacade(f.id, {
-                            windowAreaM2: Math.min(
-                              f.grossWallAreaM2,
-                              Math.max(0, Number(e.target.value) || 0)
-                            ),
-                          })
+                        onCommit={(windowAreaM2) =>
+                          updateFacade(f.id, { windowAreaM2 })
                         }
                       />
                     </td>
@@ -594,38 +563,24 @@ export function ModuleL16Ottv({
                       {formatNum(wwrPct, 1)}%
                     </td>
                     <td className="px-2 py-2 w-20">
-                      <Input
-                        type="number"
+                      <FreeNumberInput
                         min={0.05}
                         max={1}
-                        step={0.02}
                         className="h-8 text-right font-mono text-xs"
                         value={f.shadingCoeffSc}
-                        onChange={(e) =>
-                          updateFacade(f.id, {
-                            shadingCoeffSc: Math.min(
-                              1,
-                              Math.max(0.05, Number(e.target.value) || 0.42)
-                            ),
-                          })
+                        onCommit={(shadingCoeffSc) =>
+                          updateFacade(f.id, { shadingCoeffSc })
                         }
                       />
                     </td>
                     <td className="px-2 py-2 w-20">
-                      <Input
-                        type="number"
+                      <FreeNumberInput
                         min={0.1}
                         max={1}
-                        step={0.05}
                         className="h-8 text-right font-mono text-xs"
                         value={f.externalShadingFactor}
-                        onChange={(e) =>
-                          updateFacade(f.id, {
-                            externalShadingFactor: Math.min(
-                              1,
-                              Math.max(0.1, Number(e.target.value) || 1)
-                            ),
-                          })
+                        onCommit={(externalShadingFactor) =>
+                          updateFacade(f.id, { externalShadingFactor })
                         }
                       />
                     </td>
