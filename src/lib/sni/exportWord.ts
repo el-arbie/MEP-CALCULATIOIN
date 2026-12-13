@@ -730,6 +730,7 @@ export function createEngineeringReportDocument(payload: PdfExportPayload): Docu
       [
         ["Suhu Udara Luar / Dalam Desain", `${formatNum(outdoorTempC, 1)} °C (Luar) / ${formatNum(indoorTempC, 1)} °C (Dalam)`, "Parameter input tata udara (L-09)"],
         ["Total Beban Pendingin (Peak Load)", `${formatInt(hvac.totalCoolingBtuHr)} BTU/jam (${formatNum(hvac.totalCoolingKwThermal, 1)} kWt)`, `${formatNum(hvac.totalCoolingTr, 2)} TR | ${formatNum(hvac.totalCoolingPk, 1)} PK`],
+        ["Efisiensi Mesin AC (COP & kW/TR)", `COP ${formatNum(hvac.designCop ?? 3.4, 2)} | ${formatNum(hvac.kwPerTr ?? 1.03, 2)} kW/TR | EER ${formatNum(hvac.eer ?? 11.6, 1)}`, `SNI 6390:2020 (Min COP ${formatNum(hvac.sniMinCop ?? 2.9, 2)}): ${hvac.copSniStatus ?? "PASS"}`],
         ["Estimasi Daya Listrik Kompresor", `${formatNum(hvac.estimatedCompressorElecKw, 2)} kW`, `Rekomendasi Sistem: ${hvac.recommendedSystem}`],
         ["Kebutuhan Fresh Air & Exhaust", `${formatInt(hvac.totalFreshAirCmh)} CMH (${formatInt(hvac.totalFreshAirCfm)} CFM)`, `Exhaust Toilet/ME: ${formatInt(hvac.exhaustAirCmh)} CMH`],
       ],

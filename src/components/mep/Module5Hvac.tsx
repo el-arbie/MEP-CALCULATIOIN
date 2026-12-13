@@ -23,8 +23,15 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { useModuleForm } from "@/hooks/useModuleForm";
+import { HVAC_COP_STANDARDS } from "@/lib/sni/calculations";
 import { hvacSchema } from "@/lib/sni/schemas";
-import type { HvacInput, HvacResult, ImportedLightingRoom } from "@/lib/sni/types";
+import type {
+  HvacAcSystemOption,
+  HvacEfficiencyInputMode,
+  HvacInput,
+  HvacResult,
+  ImportedLightingRoom,
+} from "@/lib/sni/types";
 import { formatInt, formatNum } from "@/lib/utils";
 import { FieldRow } from "./FieldRow";
 import { FormulaStepsAccordion } from "./FormulaStepsAccordion";
@@ -215,6 +222,104 @@ export function Module5Hvac({
                 />
               </FieldRow>
             </div>
+
+            {/* Pengaturan Efisiensi Mesin AC: COP & kW/TR (SNI 6390:2020) */}
+            <div className="rounded-md border border-slate-200 bg-slate-50/80 p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <Label className="text-xs font-semibold text-slate-800">
+                  Efisiensi Mesin AC (COP &amp; kW/TR)
+                </Label>
+                <Badge variant="outline" className="font-mono text-[10px] bg-white">
+                  SNI 6390:2020
+                </Badge>
+              </div>
+
+              <div className="space-y-1.5">
+                <Label className="text-[11px] font-medium text-slate-700">Jenis Sistem Tata Udara</Label>
+                <Select
+                  value={value.acSystemType ?? "AUTO"}
+                  onValueChange={(v) =>
+                    setValue("acSystemType", v as HvacAcSystemOption, {
+                      shouldValidate: true,
+                    })
+                  }
+                >
+                  <SelectTrigger className="h-8 bg-white text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="AUTO">Otomatis (Sesuai Kapasitas TR)</SelectItem>
+                    {Object.entries(HVAC_COP_STANDARDS).map(([k, info]) => (
+                      <SelectItem key={k} value={k}>
+                        {info.label} (Min COP {formatNum(info.minCop, 2)})
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-end">
+                <div className="space-y-1.5">
+                  <Label className="text-[11px] font-medium text-slate-700">Basis Hitung Efisiensi</Label>
+                  <Select
+                    value={value.efficiencyInputMode ?? "AUTO_SNI"}
+                    onValueChange={(v) =>
+                      setValue("efficiencyInputMode", v as HvacEfficiencyInputMode, {
+                        shouldValidate: true,
+                      })
+                    }
+                  >
+                    <SelectTrigger className="h-8 bg-white text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="AUTO_SNI">Auto Standar SNI</SelectItem>
+                      <SelectItem value="COP">Input Nilai COP</SelectItem>
+                      <SelectItem value="KW_PER_TR">Input Nilai kW/TR</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                {(value.efficiencyInputMode ?? "AUTO_SNI") === "COP" ? (
+                  <FieldRow
+                    label="Nilai COP Unit"
+                    unit="COP"
+                    hint={`= ${formatNum(3.51685 / Math.max(0.5, value.manualCop ?? 3.8), 2)} kW/TR`}
+                    error={errors.manualCop?.message}
+                  >
+                    <Input
+                      type="number"
+                      step="0.05"
+                      min="1"
+                      max="12"
+                      className="h-8 bg-white text-xs"
+                      {...register("manualCop", { valueAsNumber: true })}
+                    />
+                  </FieldRow>
+                ) : (value.efficiencyInputMode ?? "AUTO_SNI") === "KW_PER_TR" ? (
+                  <FieldRow
+                    label="Daya per Ton Refrig."
+                    unit="kW/TR"
+                    hint={`= ${formatNum(3.51685 / Math.max(0.2, value.manualKwPerTr ?? 0.93), 2)} COP`}
+                    error={errors.manualKwPerTr?.message}
+                  >
+                    <Input
+                      type="number"
+                      step="0.02"
+                      min="0.3"
+                      max="3.5"
+                      className="h-8 bg-white text-xs"
+                      {...register("manualKwPerTr", { valueAsNumber: true })}
+                    />
+                  </FieldRow>
+                ) : (
+                  <div className="rounded border border-sky-200 bg-sky-50 px-2.5 py-1.5 text-[11px] font-mono text-sky-900">
+                    Desain SNI: <strong>{formatNum(result.designCop ?? 3.4, 2)} COP</strong> (
+                    {formatNum(result.kwPerTr ?? 1.03, 2)} kW/TR)
+                  </div>
+                )}
+              </div>
+            </div>
           </CardContent>
         </Card>
 
@@ -256,7 +361,7 @@ export function Module5Hvac({
                   label="Est. Daya Listrik AC"
                   value={formatNum(result.estimatedCompressorElecKw)}
                   unit="kW"
-                  subtext="Asumsi rata-rata COP = 3.4"
+                  subtext={`COP ${formatNum(result.designCop ?? 3.4, 2)} · ${formatNum(result.kwPerTr ?? 1.03, 2)} kW/TR`}
                 />
                 <MetricBox
                   label="Fresh Air Fan (FAF)"
@@ -286,9 +391,58 @@ export function Module5Hvac({
                 />
               </div>
 
-              <div className="rounded-md border border-sky-200 bg-sky-50/70 p-3 text-xs text-slate-800">
-                <p className="font-semibold text-sky-900 mb-0.5">Rekomendasi Sistem Tata Udara:</p>
-                <p className="font-mono text-[11px] font-semibold">{result.recommendedSystem}</p>
+              <div className="rounded-md border border-sky-200 bg-sky-50/70 p-3 text-xs text-slate-800 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="font-semibold text-sky-900 mb-0.5">Rekomendasi Sistem Tata Udara:</p>
+                    <p className="font-mono text-[11px] font-semibold">{result.recommendedSystem}</p>
+                  </div>
+                  <Badge
+                    variant={(result.copSniStatus ?? "PASS") === "PASS" ? "success" : "warning"}
+                    className="font-mono text-[10px]"
+                  >
+                    SNI 6390:2020 — {(result.copSniStatus ?? "PASS") === "PASS" ? "MEMENUHI" : "DI BAWAH MIN. COP"}
+                  </Badge>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1.5 border-t border-sky-200/80">
+                  <div className="rounded bg-white px-2.5 py-1.5 border border-sky-100">
+                    <div className="text-[10px] text-slate-500 uppercase">COP Desain</div>
+                    <div className="font-mono text-sm font-bold text-slate-900">
+                      {formatNum(result.designCop ?? 3.4, 2)}
+                    </div>
+                    <div className="text-[10px] text-slate-500 font-mono">
+                      Min SNI: {formatNum(result.sniMinCop ?? 2.9, 2)}
+                    </div>
+                  </div>
+                  <div className="rounded bg-white px-2.5 py-1.5 border border-sky-100">
+                    <div className="text-[10px] text-slate-500 uppercase">Rasio kW / TR</div>
+                    <div className="font-mono text-sm font-bold text-sky-800">
+                      {formatNum(result.kwPerTr ?? 1.03, 2)}{" "}
+                      <span className="text-[10px] font-normal">kW/TR</span>
+                    </div>
+                    <div className="text-[10px] text-slate-500 font-mono">
+                      Maks SNI: {formatNum(result.sniMaxKwPerTr ?? 1.21, 2)}
+                    </div>
+                  </div>
+                  <div className="rounded bg-white px-2.5 py-1.5 border border-sky-100">
+                    <div className="text-[10px] text-slate-500 uppercase">EER Efisiensi</div>
+                    <div className="font-mono text-sm font-bold text-slate-900">
+                      {formatNum(result.eer ?? 11.6, 1)}
+                    </div>
+                    <div className="text-[10px] text-slate-500 font-mono">BTU/jam per Watt</div>
+                  </div>
+                  <div className="rounded bg-white px-2.5 py-1.5 border border-sky-100">
+                    <div className="text-[10px] text-slate-500 uppercase">Daya Kompresor</div>
+                    <div className="font-mono text-sm font-bold text-emerald-700">
+                      {formatNum(result.estimatedCompressorElecKw, 2)}{" "}
+                      <span className="text-[10px] font-normal">kW</span>
+                    </div>
+                    <div className="text-[10px] text-slate-500 font-mono">
+                      {formatNum(result.totalCoolingTr, 1)} TR × {formatNum(result.kwPerTr ?? 1.03, 2)}
+                    </div>
+                  </div>
+                </div>
               </div>
 
               <div className="rounded-md border border-slate-200 bg-white p-3">

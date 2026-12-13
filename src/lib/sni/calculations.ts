@@ -29,6 +29,7 @@ import type {
   FireProtectionResult,
   FormulaStep,
   GlobalProjectConfig,
+  HvacAcSystemKind,
   HvacInput,
   HvacResult,
   HvacRoomResult,
@@ -1131,6 +1132,122 @@ function computeSingleZoneCooling(params: {
   };
 }
 
+const HVAC_KW_PER_TR_CONST = 3.51685; // 12.000 BTU/h ÷ 3.41214 BTU/Wh
+
+export const HVAC_COP_STANDARDS: Record<
+  HvacAcSystemKind,
+  {
+    label: string;
+    minCop: number;
+    maxKwPerTr: number;
+    recommendedDesignCop: number;
+    sniNote: string;
+  }
+> = {
+  SPLIT_INVERTER: {
+    label: "AC Split / Cassette Inverter",
+    minCop: 3.2,
+    maxKwPerTr: 1.1,
+    recommendedDesignCop: 3.4,
+    sniNote: "SNI 6390:2020 min COP ≥ 3,20 (maks ≤ 1,10 kW/TR)",
+  },
+  VRV_VRF: {
+    label: "Sistem VRV / VRF Inverter",
+    minCop: 3.5,
+    maxKwPerTr: 1.0,
+    recommendedDesignCop: 3.8,
+    sniNote: "SNI 6390:2020 min COP ≥ 3,50 (maks ≤ 1,00 kW/TR)",
+  },
+  CHILLER_AIR_COOLED: {
+    label: "Air-Cooled Chiller + AHU/FCU",
+    minCop: 2.9,
+    maxKwPerTr: 1.21,
+    recommendedDesignCop: 3.2,
+    sniNote: "SNI 6390:2020 min COP ≥ 2,90 (maks ≤ 1,21 kW/TR)",
+  },
+  CHILLER_WATER_COOLED: {
+    label: "Water-Cooled Chiller + AHU/FCU",
+    minCop: 4.9,
+    maxKwPerTr: 0.72,
+    recommendedDesignCop: 5.2,
+    sniNote: "SNI 6390:2020 min COP ≥ 4,90 (maks ≤ 0,72 kW/TR)",
+  },
+};
+
+function resolveHvacEfficiency(
+  input: HvacInput,
+  totalCoolingTr: number,
+  totalCoolingKwThermal: number,
+  totalCoolingPk: number
+) {
+  const autoSystemType: HvacAcSystemKind =
+    totalCoolingTr < 5
+      ? "SPLIT_INVERTER"
+      : totalCoolingTr <= 35
+        ? "VRV_VRF"
+        : totalCoolingTr <= 150
+          ? "CHILLER_AIR_COOLED"
+          : "CHILLER_WATER_COOLED";
+
+  const acSystemType: HvacAcSystemKind =
+    input.acSystemType && input.acSystemType !== "AUTO"
+      ? input.acSystemType
+      : autoSystemType;
+  const std = HVAC_COP_STANDARDS[acSystemType];
+
+  const mode = input.efficiencyInputMode ?? "AUTO_SNI";
+  let designCop = std.recommendedDesignCop;
+  let kwPerTr = HVAC_KW_PER_TR_CONST / designCop;
+
+  if (mode === "COP" && typeof input.manualCop === "number" && input.manualCop > 0) {
+    designCop = input.manualCop;
+    kwPerTr = HVAC_KW_PER_TR_CONST / designCop;
+  } else if (
+    mode === "KW_PER_TR" &&
+    typeof input.manualKwPerTr === "number" &&
+    input.manualKwPerTr > 0
+  ) {
+    kwPerTr = input.manualKwPerTr;
+    designCop = HVAC_KW_PER_TR_CONST / kwPerTr;
+  }
+
+  const eer = designCop * 3.41214;
+  const estimatedCompressorElecKw =
+    designCop > 0 ? totalCoolingKwThermal / designCop : totalCoolingTr * kwPerTr;
+  const copSniStatus: "PASS" | "WARNING" = designCop >= std.minCop ? "PASS" : "WARNING";
+
+  const capacityTag =
+    acSystemType === "SPLIT_INVERTER"
+      ? `${Math.ceil(totalCoolingPk)} PK total`
+      : acSystemType === "VRV_VRF"
+        ? `${formatNum(totalCoolingTr, 1)} TR / ${Math.ceil(totalCoolingPk)} PK`
+        : `${Math.ceil(totalCoolingTr)} TR`;
+
+  const recommendedSystem = `${std.label} (${capacityTag})`;
+
+  const efficiencyStep: FormulaStep = {
+    label: "Evaluasi Efisiensi Mesin AC (COP, kW/TR & Daya Kompresor)",
+    formula: "kW/TR = 3,517 / COP ; EER = 3,412 × COP ; P_listrik = Q_kWth / COP = TR × (kW/TR)",
+    substitution: `${std.label} · COP = ${formatNum(designCop, 2)} (Min SNI ${formatNum(std.minCop, 2)}) · ${formatNum(totalCoolingTr, 1)} TR × ${formatNum(kwPerTr, 3)} kW/TR`,
+    result: `COP ${formatNum(designCop, 2)} · ${formatNum(kwPerTr, 2)} kW/TR · EER ${formatNum(eer, 1)} → ${formatNum(estimatedCompressorElecKw, 2)} kW (${copSniStatus})`,
+    reference: `SNI 6390:2020 & ASHRAE 90.1 (${std.sniNote})`,
+  };
+
+  return {
+    acSystemType,
+    acSystemLabel: std.label,
+    designCop,
+    kwPerTr,
+    eer,
+    sniMinCop: std.minCop,
+    sniMaxKwPerTr: std.maxKwPerTr,
+    copSniStatus,
+    estimatedCompressorElecKw,
+    recommendedSystem,
+    efficiencyStep,
+  };
+}
+
 export function calculateHvac(input: HvacInput): HvacResult {
   if (input.importedRooms && input.importedRooms.length > 0) {
     const densityM2 = Math.max(2, input.occupantDensityM2PerPerson ?? 10);
@@ -1301,14 +1418,25 @@ export function calculateHvac(input: HvacInput): HvacResult {
     const totalCoolingKwThermal = totalCoolingBtuHr / 3412.14;
     const totalCoolingTr = totalCoolingBtuHr / 12000;
     const totalCoolingPk = totalCoolingBtuHr / 9000;
-    const estimatedCompressorElecKw = totalCoolingKwThermal / 3.4;
-
-    const recommendedSystem =
-      totalCoolingTr < 5
-        ? `AC Split Wall / Cassette (${Math.ceil(totalCoolingPk)} PK total)`
-        : totalCoolingTr <= 35
-        ? `Sistem VRV / VRF Inverter (${formatNum(totalCoolingTr, 1)} TR / ${Math.ceil(totalCoolingPk)} PK)`
-        : `Water/Air-Cooled Chiller + AHU/FCU (${Math.ceil(totalCoolingTr)} TR)`;
+    const eff = resolveHvacEfficiency(
+      input,
+      totalCoolingTr,
+      totalCoolingKwThermal,
+      totalCoolingPk
+    );
+    const {
+      estimatedCompressorElecKw,
+      recommendedSystem,
+      acSystemType,
+      acSystemLabel,
+      designCop,
+      kwPerTr,
+      eer,
+      sniMinCop,
+      sniMaxKwPerTr,
+      copSniStatus,
+      efficiencyStep,
+    } = eff;
 
     const loadBreakdown = [
       {
@@ -1362,6 +1490,7 @@ export function calculateHvac(input: HvacInput): HvacResult {
         result: `${formatInt(totalCoolingBtuHr)} BTU/jam = ${formatNum(totalCoolingTr)} TR (${formatNum(totalCoolingPk, 1)} PK / ${formatNum(totalCoolingKwThermal)} kWth)`,
         reference: "SNI 6390:2020, SNI 03-6572-2001 & DK-BIM / SMACNA",
       },
+      efficiencyStep,
     ];
 
     return {
@@ -1381,6 +1510,14 @@ export function calculateHvac(input: HvacInput): HvacResult {
       totalCoolingTr,
       totalCoolingPk,
       estimatedCompressorElecKw,
+      acSystemType,
+      acSystemLabel,
+      designCop,
+      kwPerTr,
+      eer,
+      sniMinCop,
+      sniMaxKwPerTr,
+      copSniStatus,
       totalFreshAirCfm,
       totalFreshAirCmh,
       exhaustAirCmh,
@@ -1409,14 +1546,25 @@ export function calculateHvac(input: HvacInput): HvacResult {
   const totalCoolingKwThermal = totalCoolingBtuHr / 3412.14;
   const totalCoolingTr = totalCoolingBtuHr / 12000;
   const totalCoolingPk = totalCoolingBtuHr / 9000;
-  const estimatedCompressorElecKw = totalCoolingKwThermal / 3.4;
-
-  const recommendedSystem =
-    totalCoolingTr < 5
-      ? `AC Split Wall / Cassette (${Math.ceil(totalCoolingPk)} PK total)`
-      : totalCoolingTr <= 35
-      ? `Sistem VRV / VRF Inverter (${formatNum(totalCoolingTr, 1)} TR / ${Math.ceil(totalCoolingPk)} PK)`
-      : `Water/Air-Cooled Chiller + AHU/FCU (${Math.ceil(totalCoolingTr)} TR)`;
+  const eff = resolveHvacEfficiency(
+    input,
+    totalCoolingTr,
+    totalCoolingKwThermal,
+    totalCoolingPk
+  );
+  const {
+    estimatedCompressorElecKw,
+    recommendedSystem,
+    acSystemType,
+    acSystemLabel,
+    designCop,
+    kwPerTr,
+    eer,
+    sniMinCop,
+    sniMaxKwPerTr,
+    copSniStatus,
+    efficiencyStep,
+  } = eff;
 
   const perZoneTotal = single.totalBtuHr;
   const loadBreakdown = [
@@ -1479,6 +1627,7 @@ export function calculateHvac(input: HvacInput): HvacResult {
       result: `${formatInt(totalCoolingBtuHr)} BTU/jam = ${formatNum(totalCoolingTr)} TR (${formatNum(totalCoolingPk, 1)} PK / ${formatNum(totalCoolingKwThermal)} kWth)`,
       reference: "SNI 6390:2020, SNI 03-6572-2001 & SMACNA Duct Standard",
     },
+    efficiencyStep,
   ];
 
   return {
@@ -1498,6 +1647,14 @@ export function calculateHvac(input: HvacInput): HvacResult {
     totalCoolingTr,
     totalCoolingPk,
     estimatedCompressorElecKw,
+    acSystemType,
+    acSystemLabel,
+    designCop,
+    kwPerTr,
+    eer,
+    sniMinCop,
+    sniMaxKwPerTr,
+    copSniStatus,
     totalFreshAirCfm: single.totalFreshAirCfm * input.zoneCount,
     totalFreshAirCmh: single.totalFreshAirCmh * input.zoneCount,
     exhaustAirCmh: single.exhaustAirCmh * input.zoneCount,

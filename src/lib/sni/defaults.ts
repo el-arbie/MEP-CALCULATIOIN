@@ -354,6 +354,10 @@ export function buildDefaultsForTypology(
     equipmentPowerW: Math.round(zoneArea * preset.socketLoadWPerM2 * 0.6),
     freshAirCfmPerPerson: preset.freshAirCfmPerPerson,
     zoneCount: roomCount,
+    acSystemType: "AUTO",
+    efficiencyInputMode: "AUTO_SNI",
+    manualCop: 3.8,
+    manualKwPerTr: 0.93,
   };
 
   const sanitation: SanitationInput = {

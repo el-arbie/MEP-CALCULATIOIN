@@ -999,13 +999,20 @@ export function MepCalcApp() {
       const totalTr = res.hvacResult.totalCoolingTr;
       const compKw = res.hvacResult.estimatedCompressorElecKw;
       const acRecommendedType: AcSystemKind =
-        totalTr < 5
+        res.hvacResult.acSystemType ??
+        (totalTr < 5
           ? "SPLIT_INVERTER"
           : totalTr <= 35
             ? "VRV_VRF"
-            : "CHILLER_AIR_COOLED";
-      const acDerivedCop =
-        compKw > 0 && totalTr > 0 ? Number(((totalTr * 3.517) / compKw).toFixed(2)) : 3.4;
+            : totalTr <= 150
+              ? "CHILLER_AIR_COOLED"
+              : "CHILLER_WATER_COOLED");
+      const acDerivedCop = Number(
+        (
+          res.hvacResult.designCop ??
+          (compKw > 0 && totalTr > 0 ? (totalTr * 3.51685) / compKw : 3.4)
+        ).toFixed(2)
+      );
 
       // 2. Hitung ruang < 30 m² & zonasi pencahayaan dari L-10
       const roomList = res.lightingResult.roomResults ?? [];

@@ -141,6 +141,12 @@ export const hvacSchema = z.object({
   equipmentPowerW: z.coerce.number().min(0).max(500000),
   freshAirCfmPerPerson: z.coerce.number().min(5).max(150),
   zoneCount: z.coerce.number().int().min(1).max(500),
+  acSystemType: z
+    .enum(["AUTO", "SPLIT_INVERTER", "VRV_VRF", "CHILLER_AIR_COOLED", "CHILLER_WATER_COOLED"])
+    .optional(),
+  efficiencyInputMode: z.enum(["AUTO_SNI", "COP", "KW_PER_TR"]).optional(),
+  manualCop: z.coerce.number().min(1.0).max(12.0).optional(),
+  manualKwPerTr: z.coerce.number().min(0.3).max(3.5).optional(),
 });
 
 export const sanitationSchema = z.object({

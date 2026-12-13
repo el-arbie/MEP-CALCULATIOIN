@@ -449,6 +449,17 @@ export interface PumpResult {
 // ==========================================
 // 5. HVAC COOLING LOAD (SNI 6390:2020)
 // ==========================================
+export type HvacAcSystemOption =
+  | "AUTO"
+  | "SPLIT_INVERTER"
+  | "VRV_VRF"
+  | "CHILLER_AIR_COOLED"
+  | "CHILLER_WATER_COOLED";
+
+export type HvacAcSystemKind = Exclude<HvacAcSystemOption, "AUTO">;
+
+export type HvacEfficiencyInputMode = "AUTO_SNI" | "COP" | "KW_PER_TR";
+
 export interface HvacInput {
   syncLightingFromMod1: boolean;
   roomAreaM2: number;
@@ -463,6 +474,10 @@ export interface HvacInput {
   equipmentPowerW: number;
   freshAirCfmPerPerson: number;
   zoneCount: number;
+  acSystemType?: HvacAcSystemOption;
+  efficiencyInputMode?: HvacEfficiencyInputMode;
+  manualCop?: number;
+  manualKwPerTr?: number;
   importedRooms?: ImportedLightingRoom[];
   roomLightingResults?: LightingRoomResult[];
   occupantDensityM2PerPerson?: number;
@@ -507,6 +522,14 @@ export interface HvacResult {
   totalCoolingTr: number;
   totalCoolingPk: number;
   estimatedCompressorElecKw: number;
+  acSystemType?: HvacAcSystemKind;
+  acSystemLabel?: string;
+  designCop?: number;
+  kwPerTr?: number;
+  eer?: number;
+  sniMinCop?: number;
+  sniMaxKwPerTr?: number;
+  copSniStatus?: "PASS" | "WARNING";
   totalFreshAirCfm: number;
   totalFreshAirCmh: number;
   exhaustAirCmh: number;
