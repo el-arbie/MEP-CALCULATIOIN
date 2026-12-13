@@ -18,6 +18,7 @@ import {
   Printer,
   RotateCcw,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Wind,
   Zap,
@@ -49,6 +50,7 @@ import {
 } from "@/components/ui/select";
 import {
   AC_EFFICIENCY_STANDARDS,
+  applyBghAutoSync,
   BGH_CATEGORY_META,
   createDefaultBghState,
   evaluateBghAssessment,
@@ -60,8 +62,10 @@ import {
   type AcSystemKind,
   type BghCategoryId,
   type BghChecklistInputs,
+  type BghInputMode,
   type BghItemEvaluation,
   type BghItemStatus,
+  type BghMepSyncSnapshot,
   type BghProjectInfo,
   type BghState,
   type RefrigerantKind,
@@ -70,24 +74,9 @@ import { formatInt, formatNum } from "@/lib/utils";
 import { BghPrintableReport } from "./BghPrintableReport";
 import { FreeNumberInput } from "./FreeNumberInput";
 
-const BGH_STORAGE_KEY = "mep-calc-sni-bgh-v1";
+export type { BghMepSyncSnapshot } from "@/lib/sni/bgh";
 
-export interface BghMepSyncSnapshot {
-  projectName: string;
-  location: string;
-  totalFloorAreaM2: number;
-  floorCount: number;
-  mainElectricalKva: number;
-  ottvWm2?: number;
-  wwrPercent?: number;
-  rainCatchmentM2?: number;
-  rainRetentionM3?: number;
-  acTempC?: number;
-  lightingPass?: boolean;
-  hasElevatorAnalysis?: boolean;
-  elevatorVvvf?: boolean;
-  pdamActive?: boolean;
-}
+const BGH_STORAGE_KEY = "mep-calc-sni-bgh-v1";
 
 interface ModuleL17BghProps {
   syncSnapshot?: BghMepSyncSnapshot;
@@ -118,31 +107,113 @@ function StatusBadgePill({ status }: { status: BghItemStatus }) {
   );
 }
 
+function SyncableNumberInput({
+  isLocked,
+  value,
+  min,
+  max,
+  integer,
+  className,
+  onCommit,
+}: {
+  isLocked: boolean;
+  value: number;
+  min?: number;
+  max?: number;
+  integer?: boolean;
+  className?: string;
+  onCommit: (next: number) => void;
+}) {
+  if (isLocked) {
+    return (
+      <Input
+        readOnly
+        disabled
+        value={value}
+        className={`h-8 text-right font-mono text-xs bg-slate-50 text-slate-600 ${className ?? ""}`}
+      />
+    );
+  }
+  return (
+    <FreeNumberInput
+      min={min}
+      max={max}
+      integer={integer}
+      className={`h-8 text-right font-mono text-xs bg-white ${className ?? ""}`}
+      value={value}
+      onCommit={onCommit}
+    />
+  );
+}
+
+function AutoSyncBanner({
+  sourceLabel,
+  detail,
+  onSwitchManual,
+}: {
+  sourceLabel: string;
+  detail?: string;
+  onSwitchManual: () => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-sky-200 bg-sky-50/80 px-2.5 py-1 text-[10px] text-sky-900">
+      <span className="inline-flex items-center gap-1.5">
+        <Link2 className="h-3 w-3 text-sky-600 shrink-0" />
+        <span>
+          <strong>Auto · {sourceLabel}</strong>
+          {detail ? ` — ${detail}` : ""}
+        </span>
+      </span>
+      <button
+        type="button"
+        onClick={onSwitchManual}
+        className="font-semibold text-amber-700 hover:text-amber-900 underline-offset-2 hover:underline"
+      >
+        Ubah ke Manual
+      </button>
+    </div>
+  );
+}
+
 function TriStateChecklistControl({
   value,
   label,
+  disabled = false,
   onChange,
 }: {
   value: boolean | undefined;
   label: string;
+  disabled?: boolean;
   onChange: (next: boolean | undefined) => void;
 }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-slate-50/80 px-3 py-2">
-      <label className="flex items-center gap-2 cursor-pointer select-none text-xs font-medium text-slate-800">
+    <div
+      className={`flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 ${
+        disabled
+          ? "border-sky-200 bg-sky-50/40 text-slate-700"
+          : "border-slate-200 bg-slate-50/80"
+      }`}
+    >
+      <label
+        className={`flex items-center gap-2 select-none text-xs font-medium text-slate-800 ${
+          disabled ? "cursor-default" : "cursor-pointer"
+        }`}
+      >
         <input
           type="checkbox"
+          disabled={disabled}
           checked={value === true}
           onChange={(e) => onChange(e.target.checked ? true : undefined)}
-          className="h-4 w-4 rounded border-slate-300 accent-emerald-600 cursor-pointer"
+          className="h-4 w-4 rounded border-slate-300 accent-emerald-600 cursor-pointer disabled:cursor-not-allowed"
         />
         <span>{label}</span>
       </label>
       <div className="flex items-center gap-1 text-[10px]">
         <button
           type="button"
+          disabled={disabled}
           onClick={() => onChange(true)}
-          className={`rounded px-2 py-0.5 font-semibold border transition-colors ${
+          className={`rounded px-2 py-0.5 font-semibold border transition-colors disabled:opacity-75 disabled:cursor-not-allowed ${
             value === true
               ? "bg-emerald-600 text-white border-emerald-600"
               : "bg-white text-slate-600 border-slate-300 hover:bg-emerald-50"
@@ -152,8 +223,9 @@ function TriStateChecklistControl({
         </button>
         <button
           type="button"
+          disabled={disabled}
           onClick={() => onChange(false)}
-          className={`rounded px-2 py-0.5 font-semibold border transition-colors ${
+          className={`rounded px-2 py-0.5 font-semibold border transition-colors disabled:opacity-75 disabled:cursor-not-allowed ${
             value === false
               ? "bg-rose-600 text-white border-rose-600"
               : "bg-white text-slate-600 border-slate-300 hover:bg-rose-50"
@@ -161,7 +233,7 @@ function TriStateChecklistControl({
         >
           Tidak
         </button>
-        {value !== undefined && (
+        {value !== undefined && !disabled && (
           <button
             type="button"
             onClick={() => onChange(undefined)}
@@ -198,10 +270,15 @@ export function ModuleL17Bgh({ syncSnapshot }: ModuleL17BghProps) {
   const [openTooltipId, setOpenTooltipId] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
+  const inputMode: BghInputMode = state.inputMode ?? "AUTO";
+  const isAutoSynced = inputMode === "AUTO" && Boolean(syncSnapshot);
+
   const printRef = useRef<HTMLDivElement>(null);
   const handlePrint = useReactToPrint({
     contentRef: printRef,
-    documentTitle: `Audit-BGH-MEP_${state.project.projectName}`,
+    documentTitle: `Audit-BGH-MEP_${
+      isAutoSynced && syncSnapshot ? syncSnapshot.projectName : state.project.projectName
+    }`,
   });
 
   // Muat dari localStorage saat pertama kali dibuka
@@ -211,7 +288,10 @@ export function ModuleL17Bgh({ syncSnapshot }: ModuleL17BghProps) {
       if (raw) {
         const parsed = JSON.parse(raw) as BghState;
         if (parsed && parsed.project && parsed.items) {
-          setState(parsed);
+          setState({
+            ...parsed,
+            inputMode: parsed.inputMode ?? "AUTO",
+          });
         }
       }
     } catch {
@@ -231,10 +311,15 @@ export function ModuleL17Bgh({ syncSnapshot }: ModuleL17BghProps) {
     }
   }, [state, hydrated]);
 
-  const assessment = useMemo(() => evaluateBghAssessment(state), [state]);
+  const effectiveState = useMemo(
+    () => (isAutoSynced && syncSnapshot ? applyBghAutoSync(state, syncSnapshot) : state),
+    [state, isAutoSynced, syncSnapshot]
+  );
+
+  const assessment = useMemo(() => evaluateBghAssessment(effectiveState), [effectiveState]);
   const rksNarrative = useMemo(
-    () => generateBghRksNarrative(state, assessment),
-    [state, assessment]
+    () => generateBghRksNarrative(effectiveState, assessment),
+    [effectiveState, assessment]
   );
 
   const updateProject = (patch: Partial<BghProjectInfo>) => {
@@ -253,49 +338,37 @@ export function ModuleL17Bgh({ syncSnapshot }: ModuleL17BghProps) {
     }));
   };
 
+  const handleChangeInputMode = (nextMode: BghInputMode) => {
+    if (nextMode === inputMode) return;
+    if (nextMode === "MANUAL") {
+      setState({
+        ...effectiveState,
+        inputMode: "MANUAL",
+        updatedAtIso: new Date().toISOString(),
+      });
+      setStatusNotice(
+        "Mode Input Manual aktif — seluruh data proyek & 31 item BGH dapat diedit bebas tanpa tertimpa L-01 s.d. L-16."
+      );
+    } else {
+      setState((prev) => ({
+        ...prev,
+        inputMode: "AUTO",
+        updatedAtIso: new Date().toISOString(),
+      }));
+      setStatusNotice(
+        "Mode Otomatis (L-01 s.d. L-16) aktif — data BGH tersinkronisasi langsung dengan hasil hitung modul MEP."
+      );
+    }
+  };
+
   const handleSyncFromMepModules = () => {
     if (!syncSnapshot) return;
     setState((prev) => ({
-      ...prev,
-      project: {
-        projectName: syncSnapshot.projectName,
-        location: syncSnapshot.location,
-        totalFloorAreaM2: syncSnapshot.totalFloorAreaM2,
-        floorCount: syncSnapshot.floorCount,
-        mainElectricalKva: Number(syncSnapshot.mainElectricalKva.toFixed(1)),
-      },
-      items: {
-        ...prev.items,
-        a01_catchmentAreaM2: syncSnapshot.rainCatchmentM2 ?? prev.items.a01_catchmentAreaM2,
-        a01_retentionVolumeM3: syncSnapshot.rainRetentionM3 ?? prev.items.a01_retentionVolumeM3,
-        a03_ottvRttvWm2:
-          syncSnapshot.ottvWm2 !== undefined ? syncSnapshot.ottvWm2 : prev.items.a03_ottvRttvWm2,
-        a04_wwrPercent:
-          syncSnapshot.wwrPercent !== undefined
-            ? syncSnapshot.wwrPercent
-            : prev.items.a04_wwrPercent,
-        a06_acTempC: syncSnapshot.acTempC ?? prev.items.a06_acTempC,
-        a08_lightingLpdChecked:
-          syncSnapshot.lightingPass !== undefined
-            ? syncSnapshot.lightingPass
-            : prev.items.a08_lightingLpdChecked,
-        a13_liftTrafficChecked:
-          syncSnapshot.hasElevatorAnalysis !== undefined
-            ? syncSnapshot.hasElevatorAnalysis
-            : prev.items.a13_liftTrafficChecked,
-        a14_liftVvvfChecked:
-          syncSnapshot.elevatorVvvf !== undefined
-            ? syncSnapshot.elevatorVvvf
-            : prev.items.a14_liftVvvfChecked,
-        c18_pdamChecked:
-          syncSnapshot.pdamActive !== undefined
-            ? syncSnapshot.pdamActive
-            : prev.items.c18_pdamChecked,
-      },
+      ...applyBghAutoSync(prev, syncSnapshot),
       updatedAtIso: new Date().toISOString(),
     }));
     setStatusNotice(
-      "Parameter proyek & hasil hitung MEP (Listrik kVA, OTTV, WWR, Suhu AC, SRAH, LPD, Lift) berhasil disinkronkan ke BGH."
+      "Parameter proyek & hasil hitung L-01 s.d. L-16 berhasil disalin ke form BGH."
     );
   };
 
@@ -345,31 +418,44 @@ export function ModuleL17Bgh({ syncSnapshot }: ModuleL17BghProps) {
   );
 
   const renderItemControl = (ev: BghItemEvaluation) => {
-    const { items, project } = state;
+    const { items, project } = effectiveState;
+    const switchToManual = () => handleChangeInputMode("MANUAL");
     switch (ev.def.id) {
       case "BGH-A01":
         return (
           <div className="space-y-2">
+            {isAutoSynced && (
+              <AutoSyncBanner
+                sourceLabel="L-08 Air Hujan & Resapan"
+                detail={
+                  syncSnapshot?.rainDurationHr !== undefined
+                    ? `Durasi hujan desain L-08 = ${syncSnapshot.rainDurationHr} jam (syarat BGH ≥ 2 jam)`
+                    : undefined
+                }
+                onSwitchManual={switchToManual}
+              />
+            )}
             <TriStateChecklistControl
               label="100% air hujan area tapak & bangunan terkelola min. 2 jam (curah hujan 10 tahun)"
               value={items.a01_rainwaterSiteChecked}
+              disabled={isAutoSynced}
               onChange={(v) => updateItems({ a01_rainwaterSiteChecked: v })}
             />
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <div className="flex items-center gap-2 text-xs">
                 <span className="text-slate-600 shrink-0">Luas Tangkapan (m²):</span>
-                <FreeNumberInput
+                <SyncableNumberInput
+                  isLocked={isAutoSynced}
                   min={0}
-                  className="h-8 text-right font-mono text-xs bg-white"
                   value={items.a01_catchmentAreaM2 ?? 0}
                   onCommit={(v) => updateItems({ a01_catchmentAreaM2: v > 0 ? v : null })}
                 />
               </div>
               <div className="flex items-center gap-2 text-xs">
                 <span className="text-slate-600 shrink-0">Vol. Tampungan SRAH/Kolam (m³):</span>
-                <FreeNumberInput
+                <SyncableNumberInput
+                  isLocked={isAutoSynced}
                   min={0}
-                  className="h-8 text-right font-mono text-xs bg-white"
                   value={items.a01_retentionVolumeM3 ?? 0}
                   onCommit={(v) => updateItems({ a01_retentionVolumeM3: v > 0 ? v : null })}
                 />
@@ -389,93 +475,133 @@ export function ModuleL17Bgh({ syncSnapshot }: ModuleL17BghProps) {
 
       case "BGH-A03":
         return (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 items-center">
-            <div className="text-xs text-slate-700">
-              Nilai Akumulasi OTTV &amp; RTTV (Batas Maks: <strong>≤ 35,0 W/m²</strong>)
-            </div>
-            <div className="flex items-center gap-2">
-              <FreeNumberInput
-                min={0}
-                max={250}
-                className="h-8 text-right font-mono text-xs bg-white"
-                value={items.a03_ottvRttvWm2 ?? 0}
-                onCommit={(v) => updateItems({ a03_ottvRttvWm2: v })}
+          <div className="space-y-2">
+            {isAutoSynced && (
+              <AutoSyncBanner
+                sourceLabel="L-16 OTTV Selubung"
+                detail="Nilai akumulasi OTTV otomatis dari hasil L-16"
+                onSwitchManual={switchToManual}
               />
-              <span className="text-xs text-slate-500 shrink-0">W/m²</span>
-              {items.a03_ottvRttvWm2 !== null && (
-                <button
-                  type="button"
-                  onClick={() => updateItems({ a03_ottvRttvWm2: null })}
-                  className="text-[10px] text-slate-500 hover:text-slate-800"
-                >
-                  Reset
-                </button>
-              )}
+            )}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 items-center">
+              <div className="text-xs text-slate-700">
+                Nilai Akumulasi OTTV &amp; RTTV (Batas Maks: <strong>≤ 35,0 W/m²</strong>)
+              </div>
+              <div className="flex items-center gap-2">
+                <SyncableNumberInput
+                  isLocked={isAutoSynced}
+                  min={0}
+                  max={250}
+                  value={items.a03_ottvRttvWm2 ?? 0}
+                  onCommit={(v) => updateItems({ a03_ottvRttvWm2: v })}
+                />
+                <span className="text-xs text-slate-500 shrink-0">W/m²</span>
+                {!isAutoSynced && items.a03_ottvRttvWm2 !== null && (
+                  <button
+                    type="button"
+                    onClick={() => updateItems({ a03_ottvRttvWm2: null })}
+                    className="text-[10px] text-slate-500 hover:text-slate-800"
+                  >
+                    Reset
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         );
 
       case "BGH-A04":
         return (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 items-center">
-            <div className="text-xs text-slate-700">
-              Rasio Jendela terhadap Dinding / WWR (Syarat: <strong>&lt; 30%</strong>)
-            </div>
-            <div className="flex items-center gap-2">
-              <FreeNumberInput
-                min={0}
-                max={100}
-                className="h-8 text-right font-mono text-xs bg-white"
-                value={items.a04_wwrPercent ?? 0}
-                onCommit={(v) => updateItems({ a04_wwrPercent: v })}
+          <div className="space-y-2">
+            {isAutoSynced && (
+              <AutoSyncBanner
+                sourceLabel="L-16 OTTV / L-01 CAD"
+                detail="Rasio bukaan kaca WWR otomatis dari L-16"
+                onSwitchManual={switchToManual}
               />
-              <span className="text-xs text-slate-500 shrink-0">%</span>
-              {items.a04_wwrPercent !== null && (
-                <button
-                  type="button"
-                  onClick={() => updateItems({ a04_wwrPercent: null })}
-                  className="text-[10px] text-slate-500 hover:text-slate-800"
-                >
-                  Reset
-                </button>
-              )}
+            )}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 items-center">
+              <div className="text-xs text-slate-700">
+                Rasio Jendela terhadap Dinding / WWR (Syarat: <strong>&lt; 30%</strong>)
+              </div>
+              <div className="flex items-center gap-2">
+                <SyncableNumberInput
+                  isLocked={isAutoSynced}
+                  min={0}
+                  max={100}
+                  value={items.a04_wwrPercent ?? 0}
+                  onCommit={(v) => updateItems({ a04_wwrPercent: v })}
+                />
+                <span className="text-xs text-slate-500 shrink-0">%</span>
+                {!isAutoSynced && items.a04_wwrPercent !== null && (
+                  <button
+                    type="button"
+                    onClick={() => updateItems({ a04_wwrPercent: null })}
+                    className="text-[10px] text-slate-500 hover:text-slate-800"
+                  >
+                    Reset
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         );
 
-      case "BGH-A05":
+      case "BGH-A05": {
+        const autoPassive =
+          isAutoSynced && syncSnapshot?.hasPassiveVentilationRooms !== undefined;
         return (
-          <TriStateChecklistControl
-            label="Koridor, lobby lift & toilet tidak ber-AC dan dilengkapi ventilasi alami atau mekanis"
-            value={items.a05_passiveSpaceVentilation}
-            onChange={(v) => updateItems({ a05_passiveSpaceVentilation: v })}
-          />
+          <div className="space-y-2">
+            {autoPassive && (
+              <AutoSyncBanner
+                sourceLabel="L-09 Daftar Ruang Non-AC / Exhaust"
+                detail="Terdeteksi ruang pasif berventilasi mekanis/alami"
+                onSwitchManual={switchToManual}
+              />
+            )}
+            <TriStateChecklistControl
+              label="Koridor, lobby lift & toilet tidak ber-AC dan dilengkapi ventilasi alami atau mekanis"
+              value={items.a05_passiveSpaceVentilation}
+              disabled={autoPassive}
+              onChange={(v) => updateItems({ a05_passiveSpaceVentilation: v })}
+            />
+          </div>
         );
+      }
 
       case "BGH-A06":
         return (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="flex items-center gap-2 text-xs">
-              <span className="text-slate-700 shrink-0">Suhu AC (24–26°C):</span>
-              <FreeNumberInput
-                min={16}
-                max={35}
-                className="h-8 text-right font-mono text-xs bg-white"
-                value={items.a06_acTempC ?? 25}
-                onCommit={(v) => updateItems({ a06_acTempC: v })}
+          <div className="space-y-2">
+            {isAutoSynced && (
+              <AutoSyncBanner
+                sourceLabel="L-09 Beban Pendinginan (HVAC)"
+                detail="Suhu AC otomatis dari L-09 · Kelembapan RH dapat diisi langsung"
+                onSwitchManual={switchToManual}
               />
-              <span className="text-slate-500">°C</span>
-            </div>
-            <div className="flex items-center gap-2 text-xs">
-              <span className="text-slate-700 shrink-0">Kelembapan RH (50–70%):</span>
-              <FreeNumberInput
-                min={20}
-                max={95}
-                className="h-8 text-right font-mono text-xs bg-white"
-                value={items.a06_acRhPercent ?? 60}
-                onCommit={(v) => updateItems({ a06_acRhPercent: v })}
-              />
-              <span className="text-slate-500">%</span>
+            )}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="flex items-center gap-2 text-xs">
+                <span className="text-slate-700 shrink-0">Suhu AC (24–26°C):</span>
+                <SyncableNumberInput
+                  isLocked={isAutoSynced}
+                  min={16}
+                  max={35}
+                  value={items.a06_acTempC ?? 25}
+                  onCommit={(v) => updateItems({ a06_acTempC: v })}
+                />
+                <span className="text-slate-500">°C</span>
+              </div>
+              <div className="flex items-center gap-2 text-xs">
+                <span className="text-slate-700 shrink-0">Kelembapan RH (50–70%):</span>
+                <FreeNumberInput
+                  min={20}
+                  max={95}
+                  className="h-8 text-right font-mono text-xs bg-white"
+                  value={items.a06_acRhPercent ?? 60}
+                  onCommit={(v) => updateItems({ a06_acRhPercent: v })}
+                />
+                <span className="text-slate-500">%</span>
+              </div>
             </div>
           </div>
         );
@@ -524,11 +650,21 @@ export function ModuleL17Bgh({ syncSnapshot }: ModuleL17BghProps) {
 
       case "BGH-A08":
         return (
-          <TriStateChecklistControl
-            label="Daya pencahayaan maksimum (W/m²) & tingkat pencahayaan (Lux) sesuai SNI 6197:2020"
-            value={items.a08_lightingLpdChecked}
-            onChange={(v) => updateItems({ a08_lightingLpdChecked: v })}
-          />
+          <div className="space-y-2">
+            {isAutoSynced && (
+              <AutoSyncBanner
+                sourceLabel="L-10 Beban Penerangan"
+                detail="Status kelayakan LPD & Lux otomatis dari L-10"
+                onSwitchManual={switchToManual}
+              />
+            )}
+            <TriStateChecklistControl
+              label="Daya pencahayaan maksimum (W/m²) & tingkat pencahayaan (Lux) sesuai SNI 6197:2020"
+              value={items.a08_lightingLpdChecked}
+              disabled={isAutoSynced}
+              onChange={(v) => updateItems({ a08_lightingLpdChecked: v })}
+            />
+          </div>
         );
 
       case "BGH-A09":
@@ -569,20 +705,40 @@ export function ModuleL17Bgh({ syncSnapshot }: ModuleL17BghProps) {
 
       case "BGH-A13":
         return (
-          <TriStateChecklistControl
-            label="Sudah dilakukan perhitungan traffic analysis lift sesuai SNI 03-6573-2001"
-            value={items.a13_liftTrafficChecked}
-            onChange={(v) => updateItems({ a13_liftTrafficChecked: v })}
-          />
+          <div className="space-y-2">
+            {isAutoSynced && (
+              <AutoSyncBanner
+                sourceLabel="L-15 Kebutuhan Lift"
+                detail="Analisis traffic lift otomatis dari L-15"
+                onSwitchManual={switchToManual}
+              />
+            )}
+            <TriStateChecklistControl
+              label="Sudah dilakukan perhitungan traffic analysis lift sesuai SNI 03-6573-2001"
+              value={items.a13_liftTrafficChecked}
+              disabled={isAutoSynced}
+              onChange={(v) => updateItems({ a13_liftTrafficChecked: v })}
+            />
+          </div>
         );
 
       case "BGH-A14":
         return (
-          <TriStateChecklistControl
-            label="Unit elevator menggunakan penggerak hemat energi Variable Voltage Variable Frequency (VVVF)"
-            value={items.a14_liftVvvfChecked}
-            onChange={(v) => updateItems({ a14_liftVvvfChecked: v })}
-          />
+          <div className="space-y-2">
+            {isAutoSynced && (
+              <AutoSyncBanner
+                sourceLabel="L-15 Kebutuhan Lift"
+                detail="Jenis penggerak VVVF otomatis dari konfigurasi lift L-15"
+                onSwitchManual={switchToManual}
+              />
+            )}
+            <TriStateChecklistControl
+              label="Unit elevator menggunakan penggerak hemat energi Variable Voltage Variable Frequency (VVVF)"
+              value={items.a14_liftVvvfChecked}
+              disabled={isAutoSynced}
+              onChange={(v) => updateItems({ a14_liftVvvfChecked: v })}
+            />
+          </div>
         );
 
       case "BGH-A15": {
@@ -665,11 +821,21 @@ export function ModuleL17Bgh({ syncSnapshot }: ModuleL17BghProps) {
 
       case "BGH-C18":
         return (
-          <TriStateChecklistControl
-            label="Menggunakan sumber air bersih PDAM atau perusahaan air minum berizin"
-            value={items.c18_pdamChecked}
-            onChange={(v) => updateItems({ c18_pdamChecked: v })}
-          />
+          <div className="space-y-2">
+            {isAutoSynced && (
+              <AutoSyncBanner
+                sourceLabel="L-02 Air Bersih"
+                detail="Proporsi suplai air bersih PDAM otomatis dari L-02"
+                onSwitchManual={switchToManual}
+              />
+            )}
+            <TriStateChecklistControl
+              label="Menggunakan sumber air bersih PDAM atau perusahaan air minum berizin"
+              value={items.c18_pdamChecked}
+              disabled={isAutoSynced}
+              onChange={(v) => updateItems({ c18_pdamChecked: v })}
+            />
+          </div>
         );
 
       case "BGH-C19":
@@ -798,11 +964,21 @@ export function ModuleL17Bgh({ syncSnapshot }: ModuleL17BghProps) {
 
       case "BGH-D25":
         return (
-          <TriStateChecklistControl
-            label="Setiap ruangan dirancang memiliki ventilasi & suplai fresh air sesuai SNI 03-6572-2001"
-            value={items.d25_freshAirChecked}
-            onChange={(v) => updateItems({ d25_freshAirChecked: v })}
-          />
+          <div className="space-y-2">
+            {isAutoSynced && (
+              <AutoSyncBanner
+                sourceLabel="L-09 Beban Pendinginan (HVAC)"
+                detail="Perhitungan suplai udara segar (Fresh Air CFM/CMH) otomatis dari L-09"
+                onSwitchManual={switchToManual}
+              />
+            )}
+            <TriStateChecklistControl
+              label="Setiap ruangan dirancang memiliki ventilasi & suplai fresh air sesuai SNI 03-6572-2001"
+              value={items.d25_freshAirChecked}
+              disabled={isAutoSynced}
+              onChange={(v) => updateItems({ d25_freshAirChecked: v })}
+            />
+          </div>
         );
 
       case "BGH-D26":
@@ -858,11 +1034,25 @@ export function ModuleL17Bgh({ syncSnapshot }: ModuleL17BghProps) {
 
       case "BGH-E30":
         return (
-          <TriStateChecklistControl
-            label="Bangunan memiliki fasilitas IPAL / STP lengkap (pra-pengolahan, biologi/kimia & lumpur)"
-            value={items.e30_fullStpChecked}
-            onChange={(v) => updateItems({ e30_fullStpChecked: v })}
-          />
+          <div className="space-y-2">
+            {isAutoSynced && (
+              <AutoSyncBanner
+                sourceLabel="L-07 Air Limbah (STP)"
+                detail={
+                  syncSnapshot?.hasBioStp
+                    ? "Tipe sistem di L-07: BIO_STP (IPAL lengkap)"
+                    : "Tipe sistem di L-07: Tangki Septik Konvensional (ubah ke BIO_STP atau mode Manual)"
+                }
+                onSwitchManual={switchToManual}
+              />
+            )}
+            <TriStateChecklistControl
+              label="Bangunan memiliki fasilitas IPAL / STP lengkap (pra-pengolahan, biologi/kimia & lumpur)"
+              value={items.e30_fullStpChecked}
+              disabled={isAutoSynced}
+              onChange={(v) => updateItems({ e30_fullStpChecked: v })}
+            />
+          </div>
         );
 
       case "BGH-E31": {
@@ -942,7 +1132,7 @@ export function ModuleL17Bgh({ syncSnapshot }: ModuleL17BghProps) {
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
-              {syncSnapshot && (
+              {syncSnapshot && inputMode === "MANUAL" && (
                 <Button
                   type="button"
                   size="sm"
@@ -951,14 +1141,14 @@ export function ModuleL17Bgh({ syncSnapshot }: ModuleL17BghProps) {
                   className="h-8 text-xs border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100"
                 >
                   <Link2 className="h-3.5 w-3.5" />
-                  <span>Tarik Data Hitung MEP</span>
+                  <span>Salin Data L-01..L-16</span>
                 </Button>
               )}
               <Button
                 type="button"
                 size="sm"
                 variant="outline"
-                onClick={() => exportBghToCsv(state, assessment)}
+                onClick={() => exportBghToCsv(effectiveState, assessment)}
                 className="h-8 text-xs bg-white"
               >
                 <Download className="h-3.5 w-3.5" />
@@ -968,7 +1158,7 @@ export function ModuleL17Bgh({ syncSnapshot }: ModuleL17BghProps) {
                 type="button"
                 size="sm"
                 variant="outline"
-                onClick={() => exportBghToExcel(state, assessment)}
+                onClick={() => exportBghToExcel(effectiveState, assessment)}
                 className="h-8 text-xs bg-white border-emerald-300 text-emerald-800 hover:bg-emerald-50"
               >
                 <FileSpreadsheet className="h-3.5 w-3.5" />
@@ -1011,59 +1201,140 @@ export function ModuleL17Bgh({ syncSnapshot }: ModuleL17BghProps) {
             </div>
           )}
 
+          {/* Pilihan Mode Input L-17 BGH: Otomatis (L-01..L-16) vs Manual */}
+          <div className="rounded-lg border border-emerald-200 bg-white p-3 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                  <SlidersHorizontal className="h-3.5 w-3.5 text-emerald-600" />
+                  <span>Pilihan Sumber &amp; Mode Input Data BGH (L-17)</span>
+                </div>
+                <p className="text-[11px] text-slate-600 mt-0.5">
+                  {isAutoSynced
+                    ? "Mode Otomatis aktif: Data proyek & parameter BGH (SRAH L-08, OTTV/WWR L-16, HVAC L-09, Lampu L-10, Listrik L-12, Lift L-15, PDAM L-02, STP L-07) otomatis mengikuti hasil hitung L-01 s.d. L-16."
+                    : "Mode Input Manual aktif: Seluruh data proyek dan 31 parameter checklist BGH dapat diketik & diubah secara bebas tanpa tertimpa L-01 s.d. L-16."}
+                </p>
+              </div>
+              <div
+                role="group"
+                aria-label="Pilih mode input data BGH"
+                className="inline-flex rounded-md border border-slate-200 bg-slate-100 p-0.5 text-xs font-semibold shrink-0"
+              >
+                <button
+                  type="button"
+                  onClick={() => handleChangeInputMode("AUTO")}
+                  disabled={!syncSnapshot}
+                  className={`inline-flex items-center gap-1.5 rounded px-3 py-1.5 transition-colors disabled:opacity-50 ${
+                    isAutoSynced
+                      ? "bg-emerald-700 text-white shadow-xs"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  <Link2 className="h-3.5 w-3.5" />
+                  <span>Otomatis (L-01 s.d. L-16)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleChangeInputMode("MANUAL")}
+                  className={`inline-flex items-center gap-1.5 rounded px-3 py-1.5 transition-colors ${
+                    !isAutoSynced
+                      ? "bg-amber-600 text-white shadow-xs"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5" />
+                  <span>Input Manual</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
           {/* Input Data Proyek */}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
             <div>
-              <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                Nama Proyek
-              </label>
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-[11px] font-semibold text-slate-700">Nama Proyek</label>
+                {isAutoSynced && (
+                  <span className="text-[9px] font-mono text-sky-700 bg-sky-50 border border-sky-200 rounded px-1">
+                    Auto L-01
+                  </span>
+                )}
+              </div>
               <Input
-                className="h-8 text-xs bg-white"
-                value={state.project.projectName}
+                disabled={isAutoSynced}
+                className={`h-8 text-xs ${isAutoSynced ? "bg-slate-50 text-slate-600" : "bg-white"}`}
+                value={effectiveState.project.projectName}
                 onChange={(e) => updateProject({ projectName: e.target.value })}
               />
             </div>
             <div>
-              <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                Lokasi Kota / Provinsi
-              </label>
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-[11px] font-semibold text-slate-700">
+                  Lokasi Kota / Provinsi
+                </label>
+                {isAutoSynced && (
+                  <span className="text-[9px] font-mono text-sky-700 bg-sky-50 border border-sky-200 rounded px-1">
+                    Auto L-01
+                  </span>
+                )}
+              </div>
               <Input
-                className="h-8 text-xs bg-white"
-                value={state.project.location}
+                disabled={isAutoSynced}
+                className={`h-8 text-xs ${isAutoSynced ? "bg-slate-50 text-slate-600" : "bg-white"}`}
+                value={effectiveState.project.location}
                 onChange={(e) => updateProject({ location: e.target.value })}
               />
             </div>
             <div>
-              <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                Luas Lantai Total (m²)
-              </label>
-              <FreeNumberInput
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-[11px] font-semibold text-slate-700">
+                  Luas Lantai Total (m²)
+                </label>
+                {isAutoSynced && (
+                  <span className="text-[9px] font-mono text-sky-700 bg-sky-50 border border-sky-200 rounded px-1">
+                    Auto L-01
+                  </span>
+                )}
+              </div>
+              <SyncableNumberInput
+                isLocked={isAutoSynced}
                 min={10}
-                className="h-8 text-right font-mono text-xs bg-white"
-                value={state.project.totalFloorAreaM2}
+                value={effectiveState.project.totalFloorAreaM2}
                 onCommit={(v) => updateProject({ totalFloorAreaM2: v })}
               />
             </div>
             <div>
-              <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                Kapasitas Listrik Utama (kVA)
-              </label>
-              <FreeNumberInput
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-[11px] font-semibold text-slate-700">
+                  Kapasitas Listrik Utama (kVA)
+                </label>
+                {isAutoSynced && (
+                  <span className="text-[9px] font-mono text-sky-700 bg-sky-50 border border-sky-200 rounded px-1">
+                    Auto L-12
+                  </span>
+                )}
+              </div>
+              <SyncableNumberInput
+                isLocked={isAutoSynced}
                 min={1}
-                className="h-8 text-right font-mono text-xs bg-white"
-                value={state.project.mainElectricalKva}
+                value={effectiveState.project.mainElectricalKva}
                 onCommit={(v) => updateProject({ mainElectricalKva: v })}
               />
             </div>
             <div>
-              <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                Jumlah Lantai
-              </label>
-              <FreeNumberInput
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-[11px] font-semibold text-slate-700">Jumlah Lantai</label>
+                {isAutoSynced && (
+                  <span className="text-[9px] font-mono text-sky-700 bg-sky-50 border border-sky-200 rounded px-1">
+                    Auto L-01
+                  </span>
+                )}
+              </div>
+              <SyncableNumberInput
+                isLocked={isAutoSynced}
                 min={1}
                 integer
-                className="h-8 text-right font-mono text-xs bg-white"
-                value={state.project.floorCount}
+                value={effectiveState.project.floorCount}
                 onCommit={(v) => updateProject({ floorCount: v })}
               />
             </div>
@@ -1416,7 +1687,7 @@ export function ModuleL17Bgh({ syncSnapshot }: ModuleL17BghProps) {
       <div className="hidden print:block">
         <BghPrintableReport
           ref={printRef}
-          state={state}
+          state={effectiveState}
           assessment={assessment}
           rksNarrative={rksNarrative}
         />

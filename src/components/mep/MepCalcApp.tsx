@@ -1426,15 +1426,35 @@ export function MepCalcApp() {
                   totalFloorAreaM2: computed.stats.totalBuildingAreaM2,
                   floorCount: computed.stats.maxFloorCount,
                   mainElectricalKva: computed.electricalResult.totalApparentKva,
-                  ottvWm2: computed.ottvResult.overallOttvWm2,
-                  wwrPercent: computed.ottvResult.averageWwrPercent,
+                  ottvWm2: Number(computed.ottvResult.overallOttvWm2.toFixed(2)),
+                  wwrPercent: Number(
+                    (committedInputs.global.cadBimAnalysis?.enabled
+                      ? committedInputs.global.cadBimAnalysis.metrics.windowWallRatioPct
+                      : computed.ottvResult.averageWwrPercent
+                    ).toFixed(1)
+                  ),
                   rainCatchmentM2: computed.drainageInput.catchmentAreaM2,
-                  rainRetentionM3: computed.drainageResult.srahFloodVolumeM3,
+                  rainRetentionM3: Number(computed.drainageResult.srahFloodVolumeM3.toFixed(2)),
+                  rainDurationHr: computed.drainageInput.rainDurationHr,
+                  srahRequiredUnits: computed.drainageResult.srahRequiredUnits,
+                  hasPassiveVentilationRooms: computed.hvacResult.roomResults?.some(
+                    (r) =>
+                      r.recommendedAcUnit.includes("Exhaust") ||
+                      r.recommendedAcUnit.includes("Terbuka")
+                  )
+                    ? true
+                    : undefined,
                   acTempC: computed.hvacInput.indoorTempC,
+                  hasFreshAirSupply:
+                    computed.hvacResult.totalFreshAirCfm > 0 &&
+                    computed.hvacInput.freshAirCfmPerPerson > 0,
                   lightingPass: computed.lightingResult.sniStatus === "PASS",
                   hasElevatorAnalysis: computed.elevatorResult.finalUnitCount >= 0,
                   elevatorVvvf: computed.elevatorInput.driveType !== "HYDRAULIC",
-                  pdamActive: true,
+                  pdamActive:
+                    computed.waterInput.pdamSupplyRatio > 0 &&
+                    computed.waterResult.pdamSupplyQsM3 > 0,
+                  hasBioStp: computed.sanitationInput.systemType === "BIO_STP",
                 }}
               />
             )}

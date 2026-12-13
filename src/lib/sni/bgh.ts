@@ -81,7 +81,32 @@ export interface BghChecklistInputs {
   e31_recycleFunctions: string[];
 }
 
+export type BghInputMode = "AUTO" | "MANUAL";
+
+export interface BghMepSyncSnapshot {
+  projectName: string;
+  location: string;
+  totalFloorAreaM2: number;
+  floorCount: number;
+  mainElectricalKva: number;
+  ottvWm2?: number;
+  wwrPercent?: number;
+  rainCatchmentM2?: number;
+  rainRetentionM3?: number;
+  rainDurationHr?: number;
+  srahRequiredUnits?: number;
+  hasPassiveVentilationRooms?: boolean;
+  acTempC?: number;
+  hasFreshAirSupply?: boolean;
+  lightingPass?: boolean;
+  hasElevatorAnalysis?: boolean;
+  elevatorVvvf?: boolean;
+  pdamActive?: boolean;
+  hasBioStp?: boolean;
+}
+
 export interface BghState {
+  inputMode?: BghInputMode;
   project: BghProjectInfo;
   items: BghChecklistInputs;
   updatedAtIso: string;
@@ -664,6 +689,7 @@ export const BGH_CHECKLIST_CATALOG: BghChecklistItemDefinition[] = [
 
 export function createDefaultBghState(projectOverrides?: Partial<BghProjectInfo>): BghState {
   return {
+    inputMode: "AUTO",
     project: {
       projectName: projectOverrides?.projectName ?? "Gedung Perkantoran Terpadu",
       location: projectOverrides?.location ?? "Gorontalo",
@@ -719,6 +745,65 @@ export function createDefaultBghState(projectOverrides?: Partial<BghProjectInfo>
       e31_recycleFunctions: [],
     },
     updatedAtIso: new Date().toISOString(),
+  };
+}
+
+/**
+ * Menyelaraskan data proyek & item checklist BGH L-17 secara otomatis dari hasil hitung L-01 s.d. L-16.
+ */
+export function applyBghAutoSync(
+  state: BghState,
+  snapshot: BghMepSyncSnapshot
+): BghState {
+  const autoRainSiteChecked =
+    snapshot.srahRequiredUnits !== undefined && snapshot.rainDurationHr !== undefined
+      ? snapshot.srahRequiredUnits > 0 && snapshot.rainDurationHr >= 2
+      : state.items.a01_rainwaterSiteChecked;
+
+  return {
+    ...state,
+    project: {
+      projectName: snapshot.projectName,
+      location: snapshot.location,
+      totalFloorAreaM2: snapshot.totalFloorAreaM2,
+      floorCount: snapshot.floorCount,
+      mainElectricalKva: Number(snapshot.mainElectricalKva.toFixed(1)),
+    },
+    items: {
+      ...state.items,
+      a01_rainwaterSiteChecked: autoRainSiteChecked,
+      a01_catchmentAreaM2: snapshot.rainCatchmentM2 ?? state.items.a01_catchmentAreaM2,
+      a01_retentionVolumeM3: snapshot.rainRetentionM3 ?? state.items.a01_retentionVolumeM3,
+      a03_ottvRttvWm2:
+        snapshot.ottvWm2 !== undefined ? snapshot.ottvWm2 : state.items.a03_ottvRttvWm2,
+      a04_wwrPercent:
+        snapshot.wwrPercent !== undefined ? snapshot.wwrPercent : state.items.a04_wwrPercent,
+      a05_passiveSpaceVentilation:
+        snapshot.hasPassiveVentilationRooms !== undefined
+          ? snapshot.hasPassiveVentilationRooms
+          : state.items.a05_passiveSpaceVentilation,
+      a06_acTempC: snapshot.acTempC ?? state.items.a06_acTempC,
+      a08_lightingLpdChecked:
+        snapshot.lightingPass !== undefined
+          ? snapshot.lightingPass
+          : state.items.a08_lightingLpdChecked,
+      a13_liftTrafficChecked:
+        snapshot.hasElevatorAnalysis !== undefined
+          ? snapshot.hasElevatorAnalysis
+          : state.items.a13_liftTrafficChecked,
+      a14_liftVvvfChecked:
+        snapshot.elevatorVvvf !== undefined
+          ? snapshot.elevatorVvvf
+          : state.items.a14_liftVvvfChecked,
+      c18_pdamChecked:
+        snapshot.pdamActive !== undefined ? snapshot.pdamActive : state.items.c18_pdamChecked,
+      d25_freshAirChecked:
+        snapshot.hasFreshAirSupply !== undefined
+          ? snapshot.hasFreshAirSupply
+          : state.items.d25_freshAirChecked,
+      e30_fullStpChecked:
+        snapshot.hasBioStp !== undefined ? snapshot.hasBioStp : state.items.e30_fullStpChecked,
+    },
   };
 }
 
