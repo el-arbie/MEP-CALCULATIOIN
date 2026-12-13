@@ -450,7 +450,7 @@ export function calculateLighting(input: LightingInput): LightingResult {
       totalBuildingLightingKw,
       actualLux,
       lpdWattPerM2,
-      maxLpdLimit: Number(maxLpdLimit.toFixed(1)),
+      maxLpdLimit: Number(maxLpdLimit.toFixed(2)),
       sniStatus,
       lpdMarginPercent,
       totalRoomTypes: roomResults.length,

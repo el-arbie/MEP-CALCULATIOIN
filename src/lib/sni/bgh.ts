@@ -86,6 +86,7 @@ export type BghInputMode = "AUTO" | "MANUAL";
 export interface BghMepSyncSnapshot {
   projectName: string;
   location: string;
+  buildingTypology?: string;
   totalFloorAreaM2: number;
   floorCount: number;
   mainElectricalKva: number;
@@ -102,6 +103,7 @@ export interface BghMepSyncSnapshot {
   lightingPass?: boolean;
   lightingLpdWm2?: number;
   lightingMaxLpdWm2?: number;
+  lightingAreaM2?: number;
   lightingTotalKw?: number;
   hvacCompressorKw?: number;
   hvacTotalTr?: number;
@@ -1586,16 +1588,16 @@ export function buildBghBaselineComparison(
   if (ottvActual !== null && Number.isFinite(ottvActual)) {
     ottvIdx = round1(Math.max(0, (ottvActual / ottvBaseline) * 100));
     const diff = ottvActual - ottvBaseline;
-    const pct = round1(Math.abs(diff / ottvBaseline) * 100);
+    const pct = Math.abs(diff / ottvBaseline) * 100;
     if (ottvActual < ottvBaseline * 0.99) {
       ottvStatus = "LEBIH_HEMAT";
-      ottvDelta = `-${formatNum(Math.abs(diff), 2)} W/m² (${pct}% lebih rendah)`;
+      ottvDelta = `-${formatNum(Math.abs(diff), 2)} W/m² (${formatNum(pct, 1)}% di bawah batas maks.)`;
     } else if (ottvActual <= ottvBaseline) {
       ottvStatus = "SESUAI_BASELINE";
       ottvDelta = "Tepat di ambang batas SNI";
     } else {
       ottvStatus = "BOROS";
-      ottvDelta = `+${formatNum(diff, 2)} W/m² (+${pct}% di atas batas)`;
+      ottvDelta = `+${formatNum(diff, 2)} W/m² (+${formatNum(pct, 1)}% di atas batas)`;
     }
   }
   rows.push({
@@ -1616,8 +1618,8 @@ export function buildBghBaselineComparison(
     status: ottvStatus,
     note:
       snapshot?.rttvWm2 !== undefined
-        ? `Termasuk kontrol RTTV atap terukur: ${formatNum(snapshot.rttvWm2, 2)} W/m²`
-        : "Batas maksimum beban termal selubung bangunan BGH adalah 35 W/m².",
+        ? `Termasuk kontrol RTTV atap terukur: ${formatNum(snapshot.rttvWm2, 2)} W/m² (batas ≤ 35,00 W/m²).`
+        : "Batas maksimum beban termal selubung bangunan BGH adalah 35,00 W/m².",
   });
 
   // 2. Window to Wall Ratio (WWR)
@@ -1628,16 +1630,17 @@ export function buildBghBaselineComparison(
   let wwrIdx: number | null = null;
   if (wwrActual !== null && Number.isFinite(wwrActual)) {
     wwrIdx = round1(Math.max(0, (wwrActual / wwrBaselineConv) * 100));
-    const diff = wwrActual - wwrBaselineConv;
+    const diffConv = wwrActual - wwrBaselineConv;
+    const relConvPct = Math.abs(diffConv / wwrBaselineConv) * 100;
     if (wwrActual < 30) {
       wwrStatus = "LEBIH_HEMAT";
-      wwrDelta = `${formatNum(Math.abs(30 - wwrActual), 1)}% di bawah batas BGH (<30%)`;
+      wwrDelta = `-${formatNum(Math.abs(diffConv), 1)} poin vs konvensional (${formatNum(relConvPct, 1)}% lebih kecil · margin ${formatNum(30 - wwrActual, 1)}% di bawah batas BGH)`;
     } else if (wwrActual <= wwrBaselineConv) {
       wwrStatus = "BOROS";
-      wwrDelta = `+${formatNum(wwrActual - 30, 1)}% melewati batas BGH (<30%)`;
+      wwrDelta = `+${formatNum(wwrActual - 30, 1)} poin melewati batas BGH (<30%)`;
     } else {
       wwrStatus = "BOROS";
-      wwrDelta = `+${formatNum(diff, 1)}% lebih tinggi dari konvensional 40%`;
+      wwrDelta = `+${formatNum(diffConv, 1)} poin lebih tinggi dari konvensional 40,0%`;
     }
   }
   rows.push({
@@ -1661,29 +1664,59 @@ export function buildBghBaselineComparison(
 
   // 3. Daya Pencahayaan Spesifik (LPD)
   const lpdBaseline = snapshot?.lightingMaxLpdWm2 ?? 10.0;
-  const lpdActual = snapshot?.lightingLpdWm2 ?? null;
+  // Hitung ulang eksak dari total W / total luas area L-10 bila tersedia untuk menghindari double rounding
+  const exactLpdFromTotals =
+    snapshot?.lightingTotalKw !== undefined &&
+    snapshot?.lightingAreaM2 !== undefined &&
+    snapshot.lightingAreaM2 > 0
+      ? (snapshot.lightingTotalKw * 1000) / snapshot.lightingAreaM2
+      : undefined;
+  const lpdActual = exactLpdFromTotals ?? snapshot?.lightingLpdWm2 ?? null;
   let lpdStatus: BghBaselineRowStatus = "BELUM_TERISI";
-  let lpdDelta = "Belum disinkronkan dari L-04/L-05";
+  let lpdDelta = "Belum disinkronkan dari L-10";
   let lpdIdx: number | null = null;
   if (lpdActual !== null && Number.isFinite(lpdActual) && lpdBaseline > 0) {
-    lpdIdx = round1(Math.max(0, (lpdActual / lpdBaseline) * 100));
+    const ratioOfLimitPct = (lpdActual / lpdBaseline) * 100;
+    lpdIdx = round1(Math.max(0, ratioOfLimitPct));
     const diff = lpdActual - lpdBaseline;
-    const pct = round1(Math.abs(diff / lpdBaseline) * 100);
+    const marginPct = ((lpdBaseline - lpdActual) / lpdBaseline) * 100;
     if (lpdActual <= lpdBaseline * 0.9) {
       lpdStatus = "LEBIH_HEMAT";
-      lpdDelta = `Hemat ${pct}% (-${formatNum(Math.abs(diff), 2)} W/m²)`;
+      lpdDelta = `Margin -${formatNum(Math.abs(diff), 2)} W/m² (${formatNum(marginPct, 1)}% di bawah batas SNI · terpakai ${formatNum(ratioOfLimitPct, 1)}%)`;
     } else if (lpdActual <= lpdBaseline) {
       lpdStatus = "SESUAI_BASELINE";
-      lpdDelta = `Sesuai SNI (-${formatNum(Math.abs(diff), 2)} W/m²)`;
+      lpdDelta = `Memenuhi batas SNI (-${formatNum(Math.abs(diff), 2)} W/m² · terpakai ${formatNum(ratioOfLimitPct, 1)}%)`;
     } else {
       lpdStatus = "BOROS";
-      lpdDelta = `Lebih boros +${pct}% (+${formatNum(diff, 2)} W/m²)`;
+      lpdDelta = `+${formatNum(diff, 2)} W/m² (+${formatNum(Math.abs(marginPct), 1)}% melewati batas maks. SNI)`;
     }
   } else if (items.a08_lightingLpdChecked === true) {
     lpdStatus = "SESUAI_BASELINE";
     lpdDelta = "Terverifikasi memenuhi batas SNI (Manual)";
     lpdIdx = 85;
   }
+
+  let lpdNote =
+    "Daya pencahayaan spesifik LED + zonasi/sensor menurunkan beban listrik & kalor lampu.";
+  if (
+    snapshot?.lightingTotalKw !== undefined &&
+    snapshot?.lightingAreaM2 !== undefined &&
+    snapshot.lightingAreaM2 > 0 &&
+    lpdActual !== null
+  ) {
+    const grossFloorArea = project.totalFloorAreaM2;
+    const grossLpd =
+      grossFloorArea > 0 ? (snapshot.lightingTotalKw * 1000) / grossFloorArea : null;
+    const grossDiffNotice =
+      grossLpd !== null &&
+      Math.abs(snapshot.lightingAreaM2 - grossFloorArea) / Math.max(1, grossFloorArea) > 0.05
+        ? ` | Thd luas bangunan ${formatInt(grossFloorArea)} m² = ${formatNum(grossLpd, 2)} W/m²`
+        : "";
+    lpdNote = `Pembuktian L-10: ${formatNum(snapshot.lightingTotalKw, 2)} kW ÷ ${formatInt(snapshot.lightingAreaM2)} m² = ${formatNum(lpdActual, 2)} W/m² vs batas tertimbang SNI ${formatNum(lpdBaseline, 2)} W/m²${grossDiffNotice}.`;
+  } else if (snapshot?.lightingTotalKw !== undefined) {
+    lpdNote = `Total beban lampu terpasang: ${formatNum(snapshot.lightingTotalKw, 2)} kW.`;
+  }
+
   rows.push({
     id: "lighting_lpd",
     parameter: "Daya Lampu (LPD)",
@@ -1693,7 +1726,7 @@ export function buildBghBaselineComparison(
     baselineValueNum: lpdBaseline,
     bghValueNum: lpdActual,
     unit: "W/m²",
-    baselineLabel: `Maks. ${formatNum(lpdBaseline, 2)} W/m²`,
+    baselineLabel: `Batas Maks. ${formatNum(lpdBaseline, 2)} W/m²`,
     bghLabel:
       lpdActual !== null
         ? `${formatNum(lpdActual, 2)} W/m²`
@@ -1705,10 +1738,7 @@ export function buildBghBaselineComparison(
     bghIndexPct: lpdIdx,
     higherIsBetter: false,
     status: lpdStatus,
-    note:
-      snapshot?.lightingTotalKw !== undefined
-        ? `Total beban lampu terpasang: ${formatNum(snapshot.lightingTotalKw, 2)} kW.`
-        : "Daya pencahayaan spesifik LED + zonasi/sensor menurunkan beban listrik & kalor lampu.",
+    note: lpdNote,
   });
 
   // 4. Temperatur Desain AC & RH
@@ -1724,10 +1754,10 @@ export function buildBghBaselineComparison(
     // Estimasi aturan praktis HVAC: +1°C setpoint menghemat ~6% energi kompresor
     const estimatedLoadPct = Math.max(55, round1(100 - (tempActual - tempBaselineConv) * 6));
     tempLoadIdx = estimatedLoadPct;
-    const estSave = round1((tempActual - tempBaselineConv) * 6);
+    const estSave = (tempActual - tempBaselineConv) * 6;
     if (tempInRange && rhOk) {
       tempStatus = "LEBIH_HEMAT";
-      tempDelta = `+${formatNum(tempActual - tempBaselineConv, 1)}°C (Est. hemat beban AC ~${estSave}%)`;
+      tempDelta = `+${formatNum(tempActual - tempBaselineConv, 1)}°C (Est. beban kompresor ${formatNum(estSave, 1)}% lebih hemat)`;
     } else if (tempActual > tempBaselineConv && tempActual < 24) {
       tempStatus = "BOROS";
       tempDelta = `Masih di bawah rentang BGH 24–26°C`;
@@ -1764,22 +1794,28 @@ export function buildBghBaselineComparison(
   // 5. Efisiensi Mesin AC (COP vs SNI 6390:2020)
   const acStd = AC_EFFICIENCY_STANDARDS[items.a07_acType];
   const copBaseline = acStd.minCop;
-  const copActual = items.a07_acCop;
+  const derivedCopFromL09 =
+    snapshot?.hvacTotalTr && snapshot.hvacTotalTr > 0 && snapshot?.hvacCompressorKw && snapshot.hvacCompressorKw > 0
+      ? (snapshot.hvacTotalTr * 3.517) / snapshot.hvacCompressorKw
+      : null;
+  const isCopFromL09 = items.a07_acCop === null && derivedCopFromL09 !== null;
+  const copActual = items.a07_acCop ?? derivedCopFromL09;
   let copStatus: BghBaselineRowStatus = "BELUM_TERISI";
   let copDelta = "Isi nilai COP unit AC";
   let copLoadIdx: number | null = null;
   if (copActual !== null && Number.isFinite(copActual) && copActual > 0) {
     copLoadIdx = round1(Math.max(40, (copBaseline / copActual) * 100));
-    const diffPct = round1(((copActual - copBaseline) / copBaseline) * 100);
+    const diffPct = ((copActual - copBaseline) / copBaseline) * 100;
+    const suffix = isCopFromL09 ? " (Ref. desain L-09)" : "";
     if (copActual >= copBaseline * 1.05) {
       copStatus = "LEBIH_HEMAT";
-      copDelta = `+${formatNum(copActual - copBaseline, 2)} COP (${diffPct}% lebih efisien)`;
+      copDelta = `+${formatNum(copActual - copBaseline, 2)} COP (${formatNum(diffPct, 1)}% lebih efisien)${suffix}`;
     } else if (copActual >= copBaseline) {
       copStatus = "SESUAI_BASELINE";
-      copDelta = `Memenuhi min. SNI (+${diffPct}%)`;
+      copDelta = `Memenuhi min. SNI (+${formatNum(diffPct, 1)}%)${suffix}`;
     } else {
       copStatus = "BOROS";
-      copDelta = `${formatNum(copActual - copBaseline, 2)} COP (${diffPct}% di bawah SNI)`;
+      copDelta = `${formatNum(copActual - copBaseline, 2)} COP (${formatNum(diffPct, 1)}% di bawah SNI)${suffix}`;
     }
   } else if (items.a07_acEfficiencyChecked) {
     copStatus = "SESUAI_BASELINE";
@@ -1788,7 +1824,7 @@ export function buildBghBaselineComparison(
   }
   rows.push({
     id: "ac_cop",
-    parameter: `Efisiensi Mesin AC (${acStd.label.split(" ")[0]})`,
+    parameter: `Efisiensi Mesin AC (${acStd.label})`,
     shortName: "Efisiensi AC",
     category: "Tata Udara",
     standardRef: "SNI 6390:2020 (BGH-A07)",
@@ -1798,7 +1834,7 @@ export function buildBghBaselineComparison(
     baselineLabel: `Min. ${formatNum(copBaseline, 2)} COP`,
     bghLabel:
       copActual !== null
-        ? `${formatNum(copActual, 2)} COP (${formatNum(3.517 / Math.max(copActual, 0.1), 2)} kW/TR)`
+        ? `${formatNum(copActual, 2)} COP (${formatNum(3.517 / Math.max(copActual, 0.1), 2)} kW/TR)${isCopFromL09 ? " · L-09" : ""}`
         : items.a07_acEfficiencyChecked
           ? "Lolos SNI"
           : "-",
@@ -1807,18 +1843,32 @@ export function buildBghBaselineComparison(
     bghIndexPct: copLoadIdx,
     higherIsBetter: true,
     status: copStatus,
-    note: acStd.sniNote,
+    note:
+      snapshot?.hvacTotalTr && snapshot?.hvacCompressorKw
+        ? `${acStd.sniNote} · Beban L-09: ${formatNum(snapshot.hvacTotalTr, 1)} TR (${formatNum(snapshot.hvacCompressorKw, 1)} kW kompresor).`
+        : acStd.sniNote,
   });
 
   // 6. Penghematan Energi Listrik & PLTS
-  const baselineIke = 240; // Referensi IKE gedung komersial AC konvensional (kWh/m²/tahun)
+  const typologyIkeMap: Record<string, number> = {
+    office: 240,
+    hospital: 350,
+    school: 160,
+    hotel: 280,
+    mall: 330,
+    residential: 110,
+  };
+  const baselineIke =
+    snapshot?.buildingTypology && typologyIkeMap[snapshot.buildingTypology]
+      ? typologyIkeMap[snapshot.buildingTypology]
+      : 240;
   const elecSavingsInput = items.a15_energySavingsPercent;
   const solarKwp = items.b17_renewableChecked && items.b17_solarKwp ? items.b17_solarKwp : 0;
   const floorArea = Math.max(1, project.totalFloorAreaM2 || 1);
   // Estimasi produksi spesifik PLTS di Indonesia: ~1.350 kWh/kWp/tahun
   const pltsKwhYr = solarKwp * 1350;
-  const pltsContributionKwhM2Yr = round1(pltsKwhYr / floorArea);
-  const pltsOffsetPct = round1(Math.min(40, (pltsContributionKwhM2Yr / baselineIke) * 100));
+  const pltsContributionKwhM2Yr = pltsKwhYr / floorArea;
+  const pltsOffsetPct = (pltsContributionKwhM2Yr / baselineIke) * 100;
 
   let netEnergySavingsPct: number | null = null;
   let bghIke: number | null = null;
@@ -1827,25 +1877,31 @@ export function buildBghBaselineComparison(
   let energyIdx: number | null = null;
 
   if (elecSavingsInput !== null && Number.isFinite(elecSavingsInput)) {
-    netEnergySavingsPct = round1(Math.min(80, elecSavingsInput + pltsOffsetPct));
-    bghIke = round1(Math.max(20, baselineIke * (1 - netEnergySavingsPct / 100)));
-    energyIdx = round1(Math.max(20, 100 - netEnergySavingsPct));
+    const ikeAfterEfficiency = Math.max(0, baselineIke * (1 - elecSavingsInput / 100));
+    bghIke = round1(Math.max(0, ikeAfterEfficiency - pltsContributionKwhM2Yr));
+    netEnergySavingsPct = round1(((baselineIke - bghIke) / baselineIke) * 100);
+    energyIdx = round1(Math.max(0, (bghIke / baselineIke) * 100));
+    const actualPltsSharePct = Math.max(0, netEnergySavingsPct - elecSavingsInput);
     if (netEnergySavingsPct >= 10) {
       energyStatus = "LEBIH_HEMAT";
-      energyDelta = `Hemat ${netEnergySavingsPct}%${pltsOffsetPct > 0 ? ` (Efisiensi ${elecSavingsInput}% + PLTS ~${pltsOffsetPct}%)` : ""} · ${Math.min(5, Math.floor(elecSavingsInput / 2))}/5 poin`;
+      energyDelta = `Hemat ${formatNum(netEnergySavingsPct, 1)}%${
+        pltsContributionKwhM2Yr > 0
+          ? ` (Efisiensi A15: ${formatNum(elecSavingsInput, 1)}% + PLTS: ${formatNum(actualPltsSharePct, 1)}%)`
+          : ""
+      } · Bonus A15: ${Math.min(5, Math.floor(elecSavingsInput / 2))}/5 poin`;
     } else if (netEnergySavingsPct > 0) {
       energyStatus = "SESUAI_BASELINE";
-      energyDelta = `Hemat ${netEnergySavingsPct}% (target optimal BGH ≥ 10%)`;
+      energyDelta = `Hemat ${formatNum(netEnergySavingsPct, 1)}% (target optimal BGH ≥ 10%)`;
     } else {
       energyStatus = "BOROS";
       energyDelta = "Belum ada penghematan terhadap baseline";
     }
-  } else if (pltsOffsetPct > 0) {
-    netEnergySavingsPct = pltsOffsetPct;
-    bghIke = round1(baselineIke * (1 - pltsOffsetPct / 100));
-    energyIdx = round1(100 - pltsOffsetPct);
+  } else if (pltsContributionKwhM2Yr > 0) {
+    bghIke = round1(Math.max(0, baselineIke - pltsContributionKwhM2Yr));
+    netEnergySavingsPct = round1(((baselineIke - bghIke) / baselineIke) * 100);
+    energyIdx = round1(Math.max(0, (bghIke / baselineIke) * 100));
     energyStatus = "LEBIH_HEMAT";
-    energyDelta = `Kontribusi PLTS ${formatNum(solarKwp, 1)} kWp (~${pltsOffsetPct}% IKE)`;
+    energyDelta = `Kontribusi PLTS ${formatNum(solarKwp, 1)} kWp (${formatNum(pltsOffsetPct, 1)}% baseline IKE)`;
   }
 
   rows.push({
@@ -1857,10 +1913,10 @@ export function buildBghBaselineComparison(
     baselineValueNum: 100,
     bghValueNum: energyIdx,
     unit: "%",
-    baselineLabel: `100% (~${baselineIke} kWh/m²/thn)`,
+    baselineLabel: `100% (~${formatInt(baselineIke)} kWh/m²/thn)`,
     bghLabel:
       energyIdx !== null && bghIke !== null
-        ? `${energyIdx}% (~${bghIke} kWh/m²/thn)`
+        ? `${formatNum(energyIdx, 1)}% (~${formatNum(bghIke, 1)} kWh/m²/thn)`
         : "-",
     deltaLabel: energyDelta,
     baselineIndexPct: 100,
@@ -1869,7 +1925,7 @@ export function buildBghBaselineComparison(
     status: energyStatus,
     note:
       solarKwp > 0
-        ? `Termasuk estimasi PLTS ${formatNum(solarKwp, 1)} kWp (~1.350 kWh/kWp/thn = ${pltsContributionKwhM2Yr} kWh/m²/thn).`
+        ? `Termasuk estimasi PLTS ${formatNum(solarKwp, 1)} kWp (~1.350 kWh/kWp/thn = ${formatNum(pltsContributionKwhM2Yr, 1)} kWh/m²/thn di area ${formatInt(floorArea)} m²).`
         : "Setiap penghematan listrik 2% terhadap baseline menghasilkan 1 poin bonus BGH (maks. 5 poin).",
   });
 
@@ -1945,10 +2001,10 @@ export function buildBghBaselineComparison(
     fixIdx = round1(100 - Math.min(35, fixPct * 0.3));
     if (fixPct >= 25) {
       fixStatus = "LEBIH_HEMAT";
-      fixDelta = `${fixPct}% hemat air (+${round1(fixPct - 25)}% di atas syarat min. 25%)`;
+      fixDelta = `${formatNum(fixPct, 1)}% hemat air (+${formatNum(fixPct - 25, 1)}% di atas syarat min. 25%)`;
     } else {
       fixStatus = "BOROS";
-      fixDelta = `${fixPct}% (kurang ${round1(25 - fixPct)}% dari syarat min. 25%)`;
+      fixDelta = `${formatNum(fixPct, 1)}% (kurang ${formatNum(25 - fixPct, 1)}% dari syarat min. 25%)`;
     }
   }
   rows.push({
@@ -1991,8 +2047,8 @@ export function buildBghBaselineComparison(
     bghLabel: `${formatNum(assessment.mandatoryCompliancePct, 1)}% (+${assessment.totalBonusPoints}/7 poin)`,
     deltaLabel:
       complianceGap >= 0
-        ? `+${complianceGap}% di atas ambang minimal 80%`
-        : `${complianceGap}% di bawah ambang minimal 80%`,
+        ? `+${formatNum(complianceGap, 1)}% di atas ambang minimal 80%`
+        : `${formatNum(complianceGap, 1)}% di bawah ambang minimal 80%`,
     baselineIndexPct: 100,
     bghIndexPct: round1((assessment.mandatoryCompliancePct / 80) * 100),
     higherIsBetter: true,
@@ -2043,7 +2099,7 @@ export function buildBghBaselineComparison(
       energySavingsPct: netEnergySavingsPct,
       baselineIkeKwhM2Yr: baselineIke,
       bghIkeKwhM2Yr: bghIke,
-      pltsContributionKwhM2Yr,
+      pltsContributionKwhM2Yr: round1(pltsContributionKwhM2Yr),
       waterSavingsPct: waterSav !== undefined ? round1(waterSav) : null,
       complianceGapPct: complianceGap,
       overallVerdict,

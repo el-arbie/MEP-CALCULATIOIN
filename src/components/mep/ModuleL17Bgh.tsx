@@ -1624,7 +1624,7 @@ export function ModuleL17Bgh({ syncSnapshot }: ModuleL17BghProps) {
 
             <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
               <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-600">
-                Estimasi IKE Listrik (vs 240)
+                Estimasi IKE (vs {formatInt(baselineComparison.summary.baselineIkeKwhM2Yr)})
               </div>
               <div className="mt-1 flex items-baseline gap-1.5">
                 <span className="font-mono text-2xl font-bold text-slate-900">
@@ -1637,7 +1637,7 @@ export function ModuleL17Bgh({ syncSnapshot }: ModuleL17BghProps) {
               <p className="mt-1 text-[11px] text-emerald-700 font-medium flex items-center gap-1">
                 <ArrowDownRight className="h-3.5 w-3.5" />
                 {baselineComparison.summary.energySavingsPct !== null
-                  ? `Hemat ${baselineComparison.summary.energySavingsPct}% vs Baseline 240 kWh/m²/thn`
+                  ? `Hemat ${formatNum(baselineComparison.summary.energySavingsPct, 1)}% vs Baseline ${formatInt(baselineComparison.summary.baselineIkeKwhM2Yr)} kWh/m²/thn`
                   : "Isi BGH-A15 atau PLTS B17 untuk melihat proyeksi IKE"}
               </p>
             </div>
@@ -1674,10 +1674,10 @@ export function ModuleL17Bgh({ syncSnapshot }: ModuleL17BghProps) {
                   }`}
                 >
                   {baselineComparison.summary.complianceGapPct >= 0 ? "+" : ""}
-                  {baselineComparison.summary.complianceGapPct}%
+                  {formatNum(baselineComparison.summary.complianceGapPct, 1)}%
                 </span>
                 <span className="text-xs font-mono text-slate-500">
-                  ({assessment.mandatoryCompliancePct}% aktual)
+                  ({formatNum(assessment.mandatoryCompliancePct, 1)}% aktual)
                 </span>
               </div>
               <p className="mt-1 text-[11px] text-slate-600">
@@ -1721,7 +1721,7 @@ export function ModuleL17Bgh({ syncSnapshot }: ModuleL17BghProps) {
                           name === "Baseline"
                             ? item?.payload?.baselineDisplay
                             : item?.payload?.bghDisplay;
-                        return [`${value}% (${rawInfo ?? "-"})`, String(name)];
+                        return [`${formatNum(Number(value), 1)}% (${rawInfo ?? "-"})`, String(name)];
                       }}
                     />
                     <Legend wrapperStyle={{ fontSize: "11px" }} />
