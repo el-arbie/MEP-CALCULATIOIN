@@ -158,9 +158,11 @@ export const sanitationSchema = z.object({
 
 export const drainageSchema = z.object({
   syncFromGlobal: z.boolean(),
-  catchmentAreaM2: z.coerce.number().min(10).max(200000),
+  syncCatchmentArea: z.boolean().optional(),
+  syncRainfallIntensity: z.boolean().optional(),
+  catchmentAreaM2: z.coerce.number().min(1).max(200000),
   runoffCoeffC: z.coerce.number().min(0.1).max(1.0),
-  rainfallIntensityMmHr: z.coerce.number().min(20).max(400),
+  rainfallIntensityMmHr: z.coerce.number().min(5).max(500),
   gutterSlopePercent: z.union([z.literal(1), z.literal(2)]),
   downspoutCount: z.coerce.number().int().min(1).max(200),
   rainDurationHr: z.coerce.number().min(0.5).max(6),

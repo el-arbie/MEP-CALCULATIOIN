@@ -69,6 +69,7 @@ import {
 } from "@/lib/sni/presets";
 import type {
   BuildingTypologyId,
+  DrainageInput,
   ElevatorInput,
   GlobalProjectConfig,
   ImportedLightingRoom,
@@ -143,6 +144,20 @@ const NAV_ITEMS: {
   { id: "ottv", code: "L-16", label: "OTTV Selubung", sni: "SNI 6389:2020", icon: Sun },
   { id: "bgh", code: "L-17", label: "Audit BGH (31 Item)", sni: "Permen PUPR 21/2021", icon: Leaf },
 ];
+
+function resolveDrainageSyncInput(
+  base: DrainageInput,
+  syncedRoofAreaM2: number,
+  syncedRainfallMmHr: number
+): DrainageInput {
+  const autoArea = base.syncCatchmentArea ?? base.syncFromGlobal;
+  const autoRain = base.syncRainfallIntensity ?? base.syncFromGlobal;
+  return {
+    ...base,
+    catchmentAreaM2: autoArea ? syncedRoofAreaM2 : base.catchmentAreaM2,
+    rainfallIntensityMmHr: autoRain ? syncedRainfallMmHr : base.rainfallIntensityMmHr,
+  };
+}
 
 function synchronizeInputsForRun(
   draft: AllModuleInputs,
@@ -390,13 +405,11 @@ function synchronizeInputsForRun(
       }
     : draft.sanitation;
 
-  const drainage = draft.drainage.syncFromGlobal
-    ? {
-        ...draft.drainage,
-        catchmentAreaM2: stats.totalRoofAreaM2,
-        rainfallIntensityMmHr: nextGlobal.rainfallIntensityMmHr,
-      }
-    : draft.drainage;
+  const drainage = resolveDrainageSyncInput(
+    draft.drainage,
+    stats.totalRoofAreaM2,
+    nextGlobal.rainfallIntensityMmHr
+  );
 
   const primaryArea = nextGlobal.buildingMasses[0]?.floorAreaM2 ?? stats.avgFloorAreaM2;
   const approxLengthM = Math.max(10, Math.round(Math.sqrt(primaryArea * 1.6)));
@@ -561,13 +574,11 @@ function computeAllModulesFromInputs(committedInputs: AllModuleInputs) {
     : committedInputs.sanitation;
   const sanitationResult = calculateSanitation(sanitationInput);
 
-  const drainageInput = committedInputs.drainage.syncFromGlobal
-    ? {
-        ...committedInputs.drainage,
-        catchmentAreaM2: stats.totalRoofAreaM2,
-        rainfallIntensityMmHr: committedInputs.global.rainfallIntensityMmHr,
-      }
-    : committedInputs.drainage;
+  const drainageInput = resolveDrainageSyncInput(
+    committedInputs.drainage,
+    stats.totalRoofAreaM2,
+    committedInputs.global.rainfallIntensityMmHr
+  );
   const drainageResult = calculateDrainage(drainageInput);
 
   const primaryArea =
@@ -1417,7 +1428,7 @@ export function MepCalcApp() {
                   mainElectricalKva: computed.electricalResult.totalApparentKva,
                   ottvWm2: computed.ottvResult.overallOttvWm2,
                   wwrPercent: computed.ottvResult.averageWwrPercent,
-                  rainCatchmentM2: computed.stats.totalRoofAreaM2,
+                  rainCatchmentM2: computed.drainageInput.catchmentAreaM2,
                   rainRetentionM3: computed.drainageResult.srahFloodVolumeM3,
                   acTempC: computed.hvacInput.indoorTempC,
                   lightingPass: computed.lightingResult.sniStatus === "PASS",

@@ -552,6 +552,8 @@ export interface SanitationResult {
 // ==========================================
 export interface DrainageInput {
   syncFromGlobal: boolean;
+  syncCatchmentArea?: boolean;
+  syncRainfallIntensity?: boolean;
   catchmentAreaM2: number;
   runoffCoeffC: number;
   rainfallIntensityMmHr: number;

@@ -371,6 +371,8 @@ export function buildDefaultsForTypology(
 
   const drainage: DrainageInput = {
     syncFromGlobal: true,
+    syncCatchmentArea: true,
+    syncRainfallIntensity: true,
     catchmentAreaM2: roofAreaM2,
     runoffCoeffC: 0.95,
     rainfallIntensityMmHr: city.defaultIntensityMmHr,
