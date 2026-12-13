@@ -16,6 +16,7 @@ import {
   Gauge,
   History,
   LayoutDashboard,
+  Leaf,
   Lightbulb,
   Play,
   Printer,
@@ -91,6 +92,7 @@ import { ModuleL11LightningProtection } from "./ModuleL11LightningProtection";
 import { ModuleL14LowCurrent } from "./ModuleL14LowCurrent";
 import { ModuleL15Elevator } from "./ModuleL15Elevator";
 import { ModuleL16Ottv } from "./ModuleL16Ottv";
+import { ModuleL17Bgh } from "./ModuleL17Bgh";
 import { PrintableReportSheet } from "./PrintableReportSheet";
 
 type ModuleTabId =
@@ -111,6 +113,7 @@ type ModuleTabId =
   | "low_current"
   | "elevator"
   | "ottv"
+  | "bgh"
   | "history";
 
 const NAV_ITEMS: {
@@ -120,7 +123,7 @@ const NAV_ITEMS: {
   sni: string;
   icon: typeof LayoutDashboard;
 }[] = [
-  { id: "summary", code: "00", label: "Ringkasan & Pengesahan", sni: "Daftar L-01..L-16", icon: LayoutDashboard },
+  { id: "summary", code: "00", label: "Ringkasan & Pengesahan", sni: "Daftar L-01..L-17", icon: LayoutDashboard },
   { id: "history", code: "HS", label: "Histori Perhitungan", sni: "Auto-Save Lokal", icon: History },
   { id: "building", code: "L-01", label: "Data Bangunan", sni: "Massa, Excel & CAD", icon: Building2 },
   { id: "water", code: "L-02", label: "Air Bersih", sni: "SNI 03-7065-2005", icon: Droplets },
@@ -138,6 +141,7 @@ const NAV_ITEMS: {
   { id: "low_current", code: "L-14", label: "Arus Lemah (LAL)", sni: "SNI 03-3985 & CCTV", icon: Radio },
   { id: "elevator", code: "L-15", label: "Kebutuhan Lift", sni: "SNI 03-6573-2001", icon: ArrowUpDown },
   { id: "ottv", code: "L-16", label: "OTTV Selubung", sni: "SNI 6389:2020", icon: Sun },
+  { id: "bgh", code: "L-17", label: "Audit BGH (31 Item)", sni: "Permen PUPR 21/2021", icon: Leaf },
 ];
 
 function synchronizeInputsForRun(
@@ -1400,6 +1404,27 @@ export function MepCalcApp() {
                     : computed.ottvResult.averageWwrPercent
                 }
                 onChange={(ottv) => setDraftInputs((prev) => ({ ...prev, ottv }))}
+              />
+            )}
+
+            {activeTab === "bgh" && (
+              <ModuleL17Bgh
+                syncSnapshot={{
+                  projectName: committedInputs.global.projectName,
+                  location: committedInputs.global.projectLocation,
+                  totalFloorAreaM2: computed.stats.totalBuildingAreaM2,
+                  floorCount: computed.stats.maxFloorCount,
+                  mainElectricalKva: computed.electricalResult.totalApparentKva,
+                  ottvWm2: computed.ottvResult.overallOttvWm2,
+                  wwrPercent: computed.ottvResult.averageWwrPercent,
+                  rainCatchmentM2: computed.stats.totalRoofAreaM2,
+                  rainRetentionM3: computed.drainageResult.srahFloodVolumeM3,
+                  acTempC: computed.hvacInput.indoorTempC,
+                  lightingPass: computed.lightingResult.sniStatus === "PASS",
+                  hasElevatorAnalysis: computed.elevatorResult.finalUnitCount >= 0,
+                  elevatorVvvf: computed.elevatorInput.driveType !== "HYDRAULIC",
+                  pdamActive: true,
+                }}
               />
             )}
 

@@ -1,0 +1,1372 @@
+import * as XLSX from "xlsx";
+import { formatInt, formatNum } from "../utils";
+
+export type BghCategoryId = "A" | "B" | "C" | "D" | "E";
+export type BghItemStatus = "MEMENUHI" | "TIDAK_MEMENUHI" | "BELUM_DIISI";
+
+export interface BghProjectInfo {
+  projectName: string;
+  location: string;
+  totalFloorAreaM2: number;
+  mainElectricalKva: number;
+  floorCount: number;
+}
+
+export type AcSystemKind =
+  | "SPLIT_INVERTER"
+  | "VRV_VRF"
+  | "CHILLER_AIR_COOLED"
+  | "CHILLER_WATER_COOLED";
+
+export type RefrigerantKind =
+  | "R32"
+  | "R410A"
+  | "R290"
+  | "R134A"
+  | "R1234YF"
+  | "R22"
+  | "R123"
+  | "";
+
+export interface BghChecklistInputs {
+  // Kategori A (1..15)
+  a01_rainwaterSiteChecked?: boolean;
+  a01_retentionVolumeM3: number | null;
+  a01_catchmentAreaM2: number | null;
+  a02_outdoorAutoLight?: boolean;
+  a03_ottvRttvWm2: number | null;
+  a04_wwrPercent: number | null;
+  a05_passiveSpaceVentilation?: boolean;
+  a06_acTempC: number | null;
+  a06_acRhPercent: number | null;
+  a07_acEfficiencyChecked?: boolean;
+  a07_acType: AcSystemKind;
+  a07_acCop: number | null;
+  a08_lightingLpdChecked?: boolean;
+  a09_switchPer30m2Checked?: boolean;
+  a10_occupancySensorChecked?: boolean;
+  a11_daylightGroupingChecked?: boolean;
+  a12_luxSensorDaylightChecked?: boolean;
+  a13_liftTrafficChecked?: boolean;
+  a14_liftVvvfChecked?: boolean;
+  a15_energySavingsPercent: number | null;
+
+  // Kategori B (16..17)
+  b16_submeterChecked?: boolean;
+  b17_renewableChecked?: boolean;
+  b17_solarKwp: number | null;
+
+  // Kategori C (18..24)
+  c18_pdamChecked?: boolean;
+  c19_rainwaterHarvestChecked?: boolean;
+  c20_greyWaterChecked?: boolean;
+  c20_greyWaterMeterChecked?: boolean;
+  c21_blackWaterChecked?: boolean;
+  c21_blackWaterMeterChecked?: boolean;
+  c22_groundwaterMeterChecked?: boolean;
+  c23_waterBalanceChecked?: boolean;
+  c24_totalFixtures: number | null;
+  c24_efficientFixtures: number | null;
+
+  // Kategori D (25..28)
+  d25_freshAirChecked?: boolean;
+  d26_co2SensorDenseChecked?: boolean;
+  d27_coSensorParkingChecked?: boolean;
+  d28_refrigerant: RefrigerantKind;
+
+  // Kategori E (29..31)
+  e29_preTreatmentChecked?: boolean;
+  e30_fullStpChecked?: boolean;
+  e31_effluentStandardChecked?: boolean;
+  e31_recycleFunctions: string[];
+}
+
+export interface BghState {
+  project: BghProjectInfo;
+  items: BghChecklistInputs;
+  updatedAtIso: string;
+}
+
+export interface BghChecklistItemDefinition {
+  id: string;
+  number: number;
+  category: BghCategoryId;
+  subCategory: string;
+  title: string;
+  technicalCriteria: string;
+  sniReference: string;
+  inputType: string;
+  validationLogic: string;
+  isBonusItem?: boolean;
+  rksTemplate: string;
+}
+
+export interface BghItemEvaluation {
+  def: BghChecklistItemDefinition;
+  status: BghItemStatus;
+  statusReason: string;
+  bonusPoints: number;
+  maxBonusPoints: number;
+  measuredSummary: string;
+  generatedRksLine: string;
+}
+
+export interface BghCategorySummary {
+  id: BghCategoryId;
+  title: string;
+  shortTitle: string;
+  totalItems: number;
+  mandatoryItems: number;
+  memenuhiCount: number;
+  tidakMemenuhiCount: number;
+  belumDiisiCount: number;
+  compliancePct: number;
+  bonusPointsEarned: number;
+  maxBonusPoints: number;
+}
+
+export interface BghAssessmentResult {
+  evaluations: BghItemEvaluation[];
+  categories: BghCategorySummary[];
+  mandatoryTotal: number;
+  mandatoryPassed: number;
+  mandatoryFailed: number;
+  mandatoryUnfilled: number;
+  mandatoryCompliancePct: number;
+  totalPassedAll: number;
+  totalBonusPoints: number;
+  maxBonusPoints: number;
+  eligibilityStatus: "MEMENUHI" | "PERLU_PERBAIKAN";
+  eligibilityLabel: string;
+}
+
+export const BGH_CATEGORY_META: Record<
+  BghCategoryId,
+  { title: string; shortTitle: string; description: string }
+> = {
+  A: {
+    title: "Kategori A: Efisiensi Energi & Selubung Bangunan",
+    shortTitle: "Energi & Selubung",
+    description: "Tapak hujan 10 thn, OTTV/RTTV ≤ 35 W/m², WWR < 30%, HVAC, Tata Cahaya, Lift, & Penghematan Energi.",
+  },
+  B: {
+    title: "Kategori B: Sistem Kelistrikan & Energi Terbarukan",
+    shortTitle: "Listrik & EBT",
+    description: "Pengelompokan beban & submeter energi (> 100 kVA wajib) serta rencana PLTS Atap / energi terbarukan.",
+  },
+  C: {
+    title: "Kategori C: Konservasi Air",
+    shortTitle: "Konservasi Air",
+    description: "PDAM, pemanenan air hujan, daur ulang grey/black water (+meter air), neraca air, & water fixture hemat air ≥ 25%.",
+  },
+  D: {
+    title: "Kategori D: Kualitas Udara Dalam Ruang & Refrigeran",
+    shortTitle: "Kualitas Udara",
+    description: "Suplai fresh air SNI 03-6572-2001, sensor CO2 ≤ 1000 ppm, sensor CO parkir ≤ 25 ppm, & refrigeran ODP = 0.",
+  },
+  E: {
+    title: "Kategori E: Pengelolaan Air Limbah",
+    shortTitle: "Air Limbah",
+    description: "Pra-pengolahan komunal, fasilitas IPAL/STP lengkap, baku mutu efluen, & daur ulang multi-fungsi (≥ 2 fungsi).",
+  },
+};
+
+export const REFRIGERANT_OPTIONS: {
+  value: Exclude<RefrigerantKind, "">;
+  label: string;
+  odp: number;
+  gwp: number;
+  compliant: boolean;
+}[] = [
+  { value: "R32", label: "R-32 (ODP = 0, GWP rendah 675 — Direkomendasikan)", odp: 0, gwp: 675, compliant: true },
+  { value: "R410A", label: "R-410A (ODP = 0 — Umum VRF/Split)", odp: 0, gwp: 2088, compliant: true },
+  { value: "R290", label: "R-290 Propana (ODP = 0, GWP 3 — Alami)", odp: 0, gwp: 3, compliant: true },
+  { value: "R134A", label: "R-134a (ODP = 0 — Chiller Sentrifugal/Screw)", odp: 0, gwp: 1430, compliant: true },
+  { value: "R1234YF", label: "R-1234yf / HFO (ODP = 0, GWP < 1 — Chiller Baru)", odp: 0, gwp: 1, compliant: true },
+  { value: "R22", label: "R-22 HCFC (ODP = 0,055 — DILARANG / Phase-out)", odp: 0.055, gwp: 1810, compliant: false },
+  { value: "R123", label: "R-123 HCFC (ODP = 0,02 — TIDAK MEMENUHI)", odp: 0.02, gwp: 77, compliant: false },
+];
+
+export const AC_EFFICIENCY_STANDARDS: Record<
+  AcSystemKind,
+  { label: string; minCop: number; maxKwPerTr: number; sniNote: string }
+> = {
+  SPLIT_INVERTER: {
+    label: "AC Split / Cassette Inverter",
+    minCop: 3.2,
+    maxKwPerTr: 1.1,
+    sniNote: "SNI 6390:2020 min COP ≥ 3,20 (≤ 1,10 kW/TR)",
+  },
+  VRV_VRF: {
+    label: "Sistem VRF / VRV Inverter",
+    minCop: 3.5,
+    maxKwPerTr: 1.0,
+    sniNote: "SNI 6390:2020 min COP ≥ 3,50 (≤ 1,00 kW/TR)",
+  },
+  CHILLER_AIR_COOLED: {
+    label: "Air-Cooled Chiller",
+    minCop: 2.9,
+    maxKwPerTr: 1.21,
+    sniNote: "SNI 6390:2020 min COP ≥ 2,90 (≤ 1,21 kW/TR)",
+  },
+  CHILLER_WATER_COOLED: {
+    label: "Water-Cooled Chiller",
+    minCop: 4.9,
+    maxKwPerTr: 0.72,
+    sniNote: "SNI 6390:2020 min COP ≥ 4,90 (≤ 0,72 kW/TR)",
+  },
+};
+
+export const WATER_RECYCLE_FUNCTION_OPTIONS: { id: string; label: string }[] = [
+  { id: "flushing_toilet", label: "Flushing Kloset & Peturasan" },
+  { id: "irigasi_lanskap", label: "Penyiraman Lanskap / Taman" },
+  { id: "cooling_tower", label: "Make-up Water Cooling Tower" },
+  { id: "cuci_kendaraan_jalan", label: "Pencucian Area Servis / Parkir" },
+];
+
+export const BGH_CHECKLIST_CATALOG: BghChecklistItemDefinition[] = [
+  {
+    id: "BGH-A01",
+    number: 1,
+    category: "A",
+    subCategory: "Tapak (Drainase Air Hujan)",
+    title: "Pengelolaan 100% Air Hujan Tapak (Min. 2 Jam)",
+    technicalCriteria:
+      "Pengelolaan 100% air hujan pada area tapak dan bangunan selama minimal 2 jam (sumur resapan / kolam retensi / detensi) mengacu pada curah hujan rata-rata harian 10 tahun terakhir.",
+    sniReference: "Permen PUPR No. 21/2021; SNI 03-2453-2002 (SRAH) & SNI 8153:2015",
+    inputType: "Checkbox + input volume tampungan (m³) & luas atap/tangkapan (m²) opsional",
+    validationLogic: "Memenuhi jika checklist pengelolaan 100% air hujan dicentang aktif.",
+    rksTemplate:
+      "Sistem drainase tapak & atap wajib menampung/meresapkan 100% limpasan air hujan durasi minimal 2 jam melalui Sumur Resapan Air Hujan (SRAH) / kolam detensi berbasis curah hujan 10 tahun terakhir.",
+  },
+  {
+    id: "BGH-A02",
+    number: 2,
+    category: "A",
+    subCategory: "Pencahayaan Ruang Luar",
+    title: "Kontrol Otomatis Penerangan Luar (Timer / Photocell)",
+    technicalCriteria:
+      "Penerangan ruang luar menggunakan saklar otomatis (astronomical timer) atau sensor cahaya (photocell).",
+    sniReference: "Permen PUPR No. 21/2021 & SNI 6197:2020",
+    inputType: "Checkbox",
+    validationLogic: "Memenuhi jika dicentang aktif.",
+    rksTemplate:
+      "Seluruh rangkaian penerangan luar bangunan dan lanskap wajib dikontrol otomatis melalui panel timer astronomis dan/atau sensor photocell.",
+  },
+  {
+    id: "BGH-A03",
+    number: 3,
+    category: "A",
+    subCategory: "Selubung Bangunan (OTTV & RTTV)",
+    title: "Nilai Akumulasi OTTV & RTTV ≤ 35 W/m²",
+    technicalCriteria:
+      "Nilai perpindahan termal menyeluruh dinding & atap (OTTV / RTTV) maksimal 35 Watt/m².",
+    sniReference: "SNI 6389:2020 (Konservasi Energi Selubung Bangunan) & Permen PUPR 21/2021",
+    inputType: "Angka (Watt/m²)",
+    validationLogic: "Memenuhi jika nilai OTTV/RTTV ≤ 35,0 W/m².",
+    rksTemplate:
+      "Desain fasad, material dinding masif, dan spesifikasi kaca wajib memenuhi batas perpindahan panas selubung bangunan OTTV ≤ 35 W/m² sesuai SNI 6389:2020.",
+  },
+  {
+    id: "BGH-A04",
+    number: 4,
+    category: "A",
+    subCategory: "Selubung Bangunan (WWR)",
+    title: "Window to Wall Ratio (WWR) < 30%",
+    technicalCriteria:
+      "Perbandingan luas bukaan kaca transparan terhadap total luas fasad eksterior (WWR) kurang dari 30%.",
+    sniReference: "SNI 6389:2020 & Permen PUPR No. 21/2021",
+    inputType: "Angka (%)",
+    validationLogic: "Memenuhi jika WWR < 30%.",
+    rksTemplate:
+      "Rasio bukaan kaca terhadap dinding luar bangunan (WWR) dibatasi kurang dari 30% untuk menekan beban radiasi matahari.",
+  },
+  {
+    id: "BGH-A05",
+    number: 5,
+    category: "A",
+    subCategory: "Ventilasi Ruang Pasif",
+    title: "Ruang Pasif Tanpa AC (Ventilasi Alami / Mekanis)",
+    technicalCriteria:
+      "Ruang pasif (koridor, lobby lift, toilet) tidak dikondisikan dengan AC dan dilengkapi ventilasi alami atau mekanis untuk kenyamanan termal.",
+    sniReference: "SNI 03-6572-2001 & Permen PUPR No. 21/2021",
+    inputType: "Checkbox",
+    validationLogic: "Memenuhi jika dicentang aktif.",
+    rksTemplate:
+      "Area sirkulasi dan ruang pasif (koridor, lobi lift, dan toilet) dirancang non-AC menggunakan ventilasi silang alami dan/atau exhaust fan mekanis sesuai SNI 03-6572-2001.",
+  },
+  {
+    id: "BGH-A06",
+    number: 6,
+    category: "A",
+    subCategory: "Pengkondisian Udara (Suhu & RH)",
+    title: "Desain AC Suhu 25°C ± 1°C & RH 60% ± 10%",
+    technicalCriteria:
+      "Desain AC dengan temperatur ruangan minimal 25°C ± 1°C (rentang 24–26°C) dan kelembapan relatif (RH) 60% ± 10% (rentang 50–70%).",
+    sniReference: "SNI 6390:2020 & Permen PUPR No. 21/2021",
+    inputType: "Angka Suhu (°C) & RH (%)",
+    validationLogic: "Memenuhi jika 24 ≤ Suhu ≤ 26°C dan 50 ≤ RH ≤ 70%.",
+    rksTemplate:
+      "Sistem tata udara (AC) disetel pada kondisi termal hemat energi 25°C ± 1°C dan kelembapan relatif 60% ± 10%.",
+  },
+  {
+    id: "BGH-A07",
+    number: 7,
+    category: "A",
+    subCategory: "Pengkondisian Udara (Efisiensi Mesin)",
+    title: "Efisiensi COP / kW per TR Mesin AC Sesuai SNI",
+    technicalCriteria:
+      "Nilai kW/TR atau COP unit AC memenuhi batas efisiensi energi minimum standar SNI 6390:2020.",
+    sniReference: "SNI 6390:2020 Tabel Efisiensi Mesin Tata Udara",
+    inputType: "Checkbox + Dropdown jenis AC & input COP",
+    validationLogic: "Memenuhi jika dicentang & COP ≥ batas minimum jenis AC sesuai SNI 6390:2020.",
+    rksTemplate:
+      "Unit mesin pendingin AC wajib menggunakan unit inverter berefisiensi tinggi yang memenuhi rasio COP / kW per TR minimum standar SNI 6390:2020.",
+  },
+  {
+    id: "BGH-A08",
+    number: 8,
+    category: "A",
+    subCategory: "Pencahayaan Buatan (Daya Maksimum)",
+    title: "LPD (Watt/m²) & Iluminansi (Lux) Sesuai SNI",
+    technicalCriteria:
+      "Daya pencahayaan maksimum (Watt/m²) dan tingkat pencahayaan (Lux) setiap ruangan memenuhi standar SNI 6197:2020.",
+    sniReference: "SNI 6197:2020 (Konservasi Energi Sistem Pencahayaan)",
+    inputType: "Checkbox",
+    validationLogic: "Memenuhi jika dicentang sesuai hasil audit LPD.",
+    rksTemplate:
+      "Seluruh armatur menggunakan lampu LED efisiensi tinggi dengan densitas daya pencahayaan (LPD) dan tingkat iluminansi sesuai SNI 6197:2020.",
+  },
+  {
+    id: "BGH-A09",
+    number: 9,
+    category: "A",
+    subCategory: "Pencahayaan Buatan (Zonasi Saklar)",
+    title: "Zonasi Saklar Minimal 1 Saklar per Ruang < 30 m²",
+    technicalCriteria:
+      "Terdapat minimal 1 saklar terpisah untuk setiap ruangan dengan luas < 30 m².",
+    sniReference: "SNI 6197:2020 & PUIL 2020",
+    inputType: "Checkbox",
+    validationLogic: "Memenuhi jika dicentang aktif.",
+    rksTemplate:
+      "Instalasi pencahayaan dalam gedung dilengkapi zonasi pengsaklaran independen dengan minimal 1 saklar untuk setiap ruangan seluas kurang dari 30 m².",
+  },
+  {
+    id: "BGH-A10",
+    number: 10,
+    category: "A",
+    subCategory: "Pencahayaan Buatan (Sensor Penghuni)",
+    title: "Occupancy / Motion Sensor di Ruang Fungsi Tertentu",
+    technicalCriteria:
+      "Penggunaan occupancy/motion sensor (PIR/Ultrasonik) pada ruang fungsi tertentu (toilet, ruang rapat, gudang, koridor).",
+    sniReference: "SNI 6197:2020 & Permen PUPR No. 21/2021",
+    inputType: "Checkbox",
+    validationLogic: "Memenuhi jika dicentang aktif.",
+    rksTemplate:
+      "Ruang toilet, koridor, ruang rapat, dan ruang utilitas dilengkapi sensor gerak/okupansi otomatis untuk mematikan lampu saat tidak digunakan.",
+  },
+  {
+    id: "BGH-A11",
+    number: 11,
+    category: "A",
+    subCategory: "Pencahayaan Alami (Pengelompokan Lampu)",
+    title: "Pemisahan Grouping Lampu Area Cahaya Alami vs Dalam",
+    technicalCriteria:
+      "Pemisahan grouping/zonasi saklar lampu antara zona perimeter yang mendapat cahaya alami dengan zona interior tanpa cahaya alami.",
+    sniReference: "SNI 6197:2020 Ps. Pencahayaan Alami",
+    inputType: "Checkbox",
+    validationLogic: "Memenuhi jika dicentang aktif.",
+    rksTemplate:
+      "Sirkuit armatur lampu pada zona perimeter (≤ 4 m dari jendela fasad) dipisahkan grupnya terhadap zona interior bangunan.",
+  },
+  {
+    id: "BGH-A12",
+    number: 12,
+    category: "A",
+    subCategory: "Pencahayaan Alami (Sensor Lux)",
+    title: "Daylight Harvesting / Lux Sensor Area Perimeter",
+    technicalCriteria:
+      "Area pencahayaan alami dilengkapi sensor intensitas cahaya (lux sensor / daylight harvesting) yang meredupkan/mengatur penyalaan lampu otomatis.",
+    sniReference: "SNI 6197:2020 & Permen PUPR No. 21/2021",
+    inputType: "Checkbox",
+    validationLogic: "Memenuhi jika dicentang aktif.",
+    rksTemplate:
+      "Zona pencahayaan alami dilengkapi lux sensor / kontrol dimming otomatis (daylight harvesting) guna memanfaatkan cahaya siang hari.",
+  },
+  {
+    id: "BGH-A13",
+    number: 13,
+    category: "A",
+    subCategory: "Transportasi Dalam Gedung (Traffic Analysis)",
+    title: "Traffic Analysis Lift Sesuai SNI 03-6573-2001",
+    technicalCriteria:
+      "Perhitungan traffic analysis kebutuhan unit lift, interval waktu tunggu, dan kapasitas angkut 5 menit (HC5) sesuai SNI 03-6573-2001.",
+    sniReference: "SNI 03-6573-2001 (Tata Cara Perancangan Sistem Transportasi Vertikal)",
+    inputType: "Checkbox",
+    validationLogic: "Memenuhi jika dicentang aktif.",
+    rksTemplate:
+      "Jumlah, kecepatan, dan kapasitas kabin lift ditetapkan berdasarkan analisis trafik 5-menit (HC5) dan waktu tunggu SNI 03-6573-2001.",
+  },
+  {
+    id: "BGH-A14",
+    number: 14,
+    category: "A",
+    subCategory: "Transportasi Dalam Gedung (Teknologi VVVF)",
+    title: "Penggerak Lift Hemat Energi VVVF",
+    technicalCriteria:
+      "Elevator menggunakan teknologi penggerak Variable Voltage Variable Frequency (VVVF) / regenerative drive.",
+    sniReference: "Permen PUPR No. 21/2021 & SNI 03-6573-2001",
+    inputType: "Checkbox",
+    validationLogic: "Memenuhi jika dicentang aktif.",
+    rksTemplate:
+      "Seluruh unit lift penumpang maupun servis wajib menggunakan mesin Gearless Traction dengan kontrol Variable Voltage Variable Frequency (VVVF).",
+  },
+  {
+    id: "BGH-A15",
+    number: 15,
+    category: "A",
+    subCategory: "Perhitungan Penghematan Energi Listrik (Skoring)",
+    title: "Poin Bonus Penghematan Energi vs Baseline (Maks 5 Poin)",
+    technicalCriteria:
+      "Perhitungan persentase penghematan energi listrik terhadap bangunan baseline SNI. Setiap 2% penghematan memperoleh +1 poin bonus (maksimal 5 poin untuk penghematan ≥ 10%).",
+    sniReference: "Permen PUPR No. 21/2021 (SNI 6197, 6389, 6390:2020)",
+    inputType: "Angka % Penghematan → Poin = min(5, floor(% / 2))",
+    validationLogic: "Memenuhi jika penghematan ≥ 2% (≥ 1 poin); maksimal +5 poin untuk ≥ 10%.",
+    isBonusItem: true,
+    rksTemplate:
+      "Evaluasi intensitas konsumsi energi (IKE) desain bangunan ditargetkan mencapai penghematan energi listrik terhadap baseline SNI.",
+  },
+  {
+    id: "BGH-B16",
+    number: 16,
+    category: "B",
+    subCategory: "Pengelompokan Beban & Submeter",
+    title: "Pemisahan kWh Meter & Submeter Wajib (> 100 kVA)",
+    technicalCriteria:
+      "Pengelompokan beban listrik (AC, Tata Cahaya, Stop Kontak, Pompa/Lift) dengan kWh meter terpisah, serta wajib tersedia submeter energi jika daya utama > 100 kVA.",
+    sniReference: "Permen PUPR No. 21/2021 & PUIL 2020 (SNI 0225:2020)",
+    inputType: "Kapasitas Daya Utama (kVA) + Checkbox Submeter",
+    validationLogic: "Jika daya > 100 kVA wajib submeter aktif; jika ≤ 100 kVA opsional/direkomendasikan.",
+    rksTemplate:
+      "Panel Utama (PUTR/MDB) dan panel distribusi utama wajib dilengkapi pemisahan kelompok beban dan digital power submeter untuk pencahayaan, HVAC, stop kontak, dan utilitas mekanikal.",
+  },
+  {
+    id: "BGH-B17",
+    number: 17,
+    category: "B",
+    subCategory: "Energi Terbarukan",
+    title: "Pemanfaatan Energi Terbarukan (PLTS Atap / Solar PV)",
+    technicalCriteria:
+      "Rencana pemanfaatan sumber energi listrik terbarukan di tapak/atap bangunan (seperti PLTS Atap / Solar PV grid-tied).",
+    sniReference: "Permen PUPR No. 21/2021 & Permen ESDM PLTS Atap",
+    inputType: "Checkbox + kapasitas kWp opsional",
+    validationLogic: "Memenuhi jika sistem energi terbarukan dicentang aktif.",
+    rksTemplate:
+      "Bangunan dilengkapi instalasi Pembangkit Listrik Tenaga Surya (PLTS) Atap yang terinterkoneksi ke panel MDB/sinkronisasi jaringan.",
+  },
+  {
+    id: "BGH-C18",
+    number: 18,
+    category: "C",
+    subCategory: "Sumber Air - PDAM",
+    title: "Sumber Air Utama PDAM / Pengelola Berizin",
+    technicalCriteria:
+      "Menggunakan suplai air bersih dari PDAM atau penyedia air minum perpipaan berizin.",
+    sniReference: "SNI 8153:2015 & Permen PUPR No. 21/2021",
+    inputType: "Checkbox",
+    validationLogic: "Memenuhi jika dicentang aktif.",
+    rksTemplate:
+      "Kebutuhan air bersih utama disuplai dari jaringan perpipaan PDAM / badan pengelola berizin menuju Ground Water Tank (GWT).",
+  },
+  {
+    id: "BGH-C19",
+    number: 19,
+    category: "C",
+    subCategory: "Sumber Air - Rainwater Harvesting",
+    title: "Pemanfaatan & Pengolahan Air Hujan (RWH)",
+    technicalCriteria:
+      "Terdapat sistem pemanenan air hujan (Rainwater Harvesting) lengkap dengan penyaringan awal dan tangki penampungan.",
+    sniReference: "Permen PUPR No. 21/2021 & SNI 8153:2015",
+    inputType: "Checkbox",
+    validationLogic: "Memenuhi jika dicentang aktif.",
+    rksTemplate:
+      "Sebagian limpasan air hujan dari atap dikumpulkan melalui unit first-flush diverter dan filtrasi ke tangki Rainwater Harvesting untuk utilitas non-konsumsi.",
+  },
+  {
+    id: "BGH-C20",
+    number: 20,
+    category: "C",
+    subCategory: "Sumber Air - Daur Ulang Grey Water",
+    title: "Daur Ulang Grey Water (+1 Poin jika Bermeter Air)",
+    technicalCriteria:
+      "Pemanfaatan air daur ulang dari air bekas (wastafel, shower, drain AC). Jika dilengkapi meter air terpisah, mendapat +1 poin bonus.",
+    sniReference: "Permen PUPR No. 21/2021 & SNI 8153:2015",
+    inputType: "Checkbox Grey Water + Checkbox Meter Air Terpisah",
+    validationLogic: "Memenuhi jika daur ulang Grey Water aktif; +1 poin bonus jika meter air terpisah aktif.",
+    rksTemplate:
+      "Jaringan pipa pembuangan air bekas (grey water) dipisahkan dari black water untuk diolah kembali dan dilengkapi water meter terpisah pada jalur keluarannya.",
+  },
+  {
+    id: "BGH-C21",
+    number: 21,
+    category: "C",
+    subCategory: "Sumber Air - Daur Ulang Black Water",
+    title: "Daur Ulang Black Water (+1 Poin jika Bermeter Air)",
+    technicalCriteria:
+      "Pemanfaatan air daur ulang hasil olahan IPAL/STP dari air kotor (black water). Jika dilengkapi meter air terpisah, mendapat +1 poin bonus.",
+    sniReference: "Permen PUPR No. 21/2021 & SNI 2398:2017",
+    inputType: "Checkbox Black Water + Checkbox Meter Air Terpisah",
+    validationLogic: "Memenuhi jika daur ulang Black Water aktif; +1 poin bonus jika meter air terpisah aktif.",
+    rksTemplate:
+      "Efluen olahan air kotor (black water) dari unit STP/Bio-STP disaring lanjutan untuk didaur ulang dengan pemasangan flow/water meter khusus.",
+  },
+  {
+    id: "BGH-C22",
+    number: 22,
+    category: "C",
+    subCategory: "Meter Air Tanah",
+    title: "Pemasangan Meter Air di Setiap Keluaran Air Tanah",
+    technicalCriteria:
+      "Pemasangan water meter di setiap titik keluaran sistem pengambilan air tanah untuk pengendalian pemakaian.",
+    sniReference: "Permen PUPR No. 21/2021",
+    inputType: "Checkbox",
+    validationLogic: "Memenuhi jika dicentang aktif.",
+    rksTemplate:
+      "Setiap pipa keluaran dari sumur dalam/sumber air tanah wajib dipasang meter air (water meter) terkalibrasi.",
+  },
+  {
+    id: "BGH-C23",
+    number: 23,
+    category: "C",
+    subCategory: "Neraca Air (Water Balance)",
+    title: "Dokumen Perhitungan Neraca Air (Water Balance)",
+    technicalCriteria:
+      "Terdapat perhitungan rencana penghematan dan distribusi konsumsi air dalam bentuk diagram neraca air (Water Balance).",
+    sniReference: "SNI 8153:2015 & Permen PUPR No. 21/2021",
+    inputType: "Checkbox",
+    validationLogic: "Memenuhi jika dicentang aktif.",
+    rksTemplate:
+      "Perencanaan sistem plambing wajib melampirkan diagram Neraca Air (Water Balance) yang menyeimbangkan pasokan PDAM, rainwater, daur ulang, dan buangan.",
+  },
+  {
+    id: "BGH-C24",
+    number: 24,
+    category: "C",
+    subCategory: "Water Fixture Hemat Air",
+    title: "Pengadaan Water Fixture Hemat Air Minimal 25%",
+    technicalCriteria:
+      "Minimal 25% dari total pengadaan produk alat saniter menggunakan water fixture hemat air (dual-flush, keran aerator/sensor).",
+    sniReference: "SNI 8153:2015 & Permen PUPR No. 21/2021",
+    inputType: "Angka Total Fixture & Fixture Hemat Air (Hitung % otomatis)",
+    validationLogic: "Memenuhi jika persentase fixture hemat air ≥ 25% dari total fixture.",
+    rksTemplate:
+      "Minimal 25% dari total unit alat saniter (kloset, peturasan, keran wastafel) menggunakan tipe hemat air berlabel efisiensi / dual-flush.",
+  },
+  {
+    id: "BGH-D25",
+    number: 25,
+    category: "D",
+    subCategory: "Suplai Udara Segar (Fresh Air)",
+    title: "Ventilasi & Fresh Air Sesuai SNI 03-6572-2001",
+    technicalCriteria:
+      "Setiap ruangan ber-AC maupun non-AC dirancang memiliki suplai udara segar (fresh air) sesuai SNI 03-6572-2001 dengan memperhitungkan kadar CO2 dan/atau CO.",
+    sniReference: "SNI 03-6572-2001 Tabel 4.4.1 & 4.4.2; ASHRAE 62.1",
+    inputType: "Checkbox",
+    validationLogic: "Memenuhi jika dicentang aktif.",
+    rksTemplate:
+      "Seluruh zona ber-AC dan ruang tertutup wajib dilengkapi sistem pasokan udara segar (fresh air fan/ducting) terfiltrasi sesuai laju ventilasi SNI 03-6572-2001.",
+  },
+  {
+    id: "BGH-D26",
+    number: 26,
+    category: "D",
+    subCategory: "Sensor & Kontrol CO2 Ruang Padat",
+    title: "Sensor CO2 + Alarm & Ventilasi Otomatis (≤ 1000 ppm)",
+    technicalCriteria:
+      "Ruang tertutup berkepadatan tinggi (ruang rapat besar, auditorium, ruang kelas/serbaguna) dilengkapi sensor CO2 dengan alarm dan exhaust/ventilasi otomatis menjaga batas ≤ 1000 ppm.",
+    sniReference: "Permen PUPR No. 21/2021 & SNI 03-6572-2001",
+    inputType: "Checkbox",
+    validationLogic: "Memenuhi jika dicentang aktif.",
+    rksTemplate:
+      "Ruang berkepadatan tinggi dipasang sensor CO2 terintegrasi sistem kontrol BAS/ventilasi yang mengaktifkan suplai udara segar & exhaust otomatis bila konsentrasi > 1000 ppm.",
+  },
+  {
+    id: "BGH-D27",
+    number: 27,
+    category: "D",
+    subCategory: "Sensor & Kontrol CO Parkir Tertutup",
+    title: "Sensor CO Parkir Tertutup + Jet Fan (≤ 25 ppm)",
+    technicalCriteria:
+      "Area parkir tertutup (bukaan dinding < 3 sisi / basement) dilengkapi sensor CO dengan alarm dan jet fan/exhaust otomatis menjaga batas maksimal 25 ppm.",
+    sniReference: "SNI 03-6420-2000 & Permen PUPR No. 21/2021",
+    inputType: "Checkbox",
+    validationLogic: "Memenuhi jika dicentang aktif.",
+    rksTemplate:
+      "Area parkir basement/tertutup dilengkapi detektor gas Karbon Monoksida (CO) yang terhubung ke panel kontrol jet fan & exhaust untuk menjaga kadar ≤ 25 ppm.",
+  },
+  {
+    id: "BGH-D28",
+    number: 28,
+    category: "D",
+    subCategory: "Refrigeran Ramah Lingkungan (ODP = 0)",
+    title: "Wajib Refrigeran Dengan Nilai ODP = 0",
+    technicalCriteria:
+      "Seluruh unit mesin pendingin udara (AC) wajib menggunakan refrigeran dengan nilai Ozone Depletion Potential (ODP) = 0 (contoh: R-32, R-410A, R-290).",
+    sniReference: "Permen PUPR No. 21/2021 & Protokol Montreal / SNI 6390:2020",
+    inputType: "Dropdown jenis refrigeran",
+    validationLogic: "Memenuhi jika refrigeran terpilih memiliki ODP = 0 (R-32, R-410A, R-290, R-134a, R-1234yf).",
+    rksTemplate:
+      "Seluruh peralatan tata udara hanya diperbolehkan memakai refrigeran ramah ozon (ODP = 0) tanpa HCFC/CFC.",
+  },
+  {
+    id: "BGH-E29",
+    number: 29,
+    category: "E",
+    subCategory: "Pra-Pengolahan ke Saluran Kota",
+    title: "Unit Pra-Pengolahan (Bak Kontrol, Grease Trap, Bar Screen)",
+    technicalCriteria:
+      "Saluran limbah menuju jaringan air limbah kota/komunal wajib dilengkapi unit pra-pengolahan berupa bak kontrol, perangkap lemak (grease trap), dan saringan kasar (bar screen).",
+    sniReference: "SNI 8153:2015 & Permen PUPR No. 21/2021",
+    inputType: "Checkbox",
+    validationLogic: "Memenuhi jika dicentang aktif.",
+    rksTemplate:
+      "Jaringan air kotor dan air dapur wajib melewati bar screen, grease trap, dan bak kontrol sebelum masuk ke unit pengolahan atau saluran komunal.",
+  },
+  {
+    id: "BGH-E30",
+    number: 30,
+    category: "E",
+    subCategory: "Fasilitas IPAL / STP Lengkap",
+    title: "Instalasi Pengolahan Air Limbah (IPAL/STP) Lengkap",
+    technicalCriteria:
+      "Bangunan memiliki fasilitas pengolahan air limbah lengkap meliputi pra-pengolahan, pengolahan biologi/kimia, desinfeksi, serta penanganan lumpur.",
+    sniReference: "SNI 2398:2017 & Permen PUPR No. 21/2021",
+    inputType: "Checkbox",
+    validationLogic: "Memenuhi jika dicentang aktif.",
+    rksTemplate:
+      "Pengolahan limbah domestik bangunan menggunakan unit IPAL/Bio-STP terpadu yang mencakup ruang ekualisasi, reaktor aerob-anaerob, klarifier, desinfeksi, dan ruang lumpur.",
+  },
+  {
+    id: "BGH-E31",
+    number: 31,
+    category: "E",
+    subCategory: "Baku Mutu Air Olahan & Daur Ulang Multi-Fungsi",
+    title: "Baku Mutu Efluen & Pemanfaatan Daur Ulang ≥ 2 Fungsi",
+    technicalCriteria:
+      "Kualitas efluen IPAL memenuhi baku mutu peraturan perundang-undangan serta memanfaatkan air daur ulang untuk lebih dari satu fungsi (≥ 2 fungsi, misal flushing + penyiraman taman).",
+    sniReference: "Permen LHK No. P.68/2016 & Permen PUPR No. 21/2021",
+    inputType: "Checkbox Baku Mutu + Multi-select fungsi daur ulang",
+    validationLogic: "Memenuhi jika baku mutu dicentang DAN ≥ 2 fungsi pemanfaatan air daur ulang dipilih.",
+    rksTemplate:
+      "Efluen STP wajib memenuhi baku mutu Permen LHK P.68/2016 dan disalurkan kembali lewat jaringan pipa terpisah untuk sekurang-kurangnya dua fungsi pemanfaatan.",
+  },
+];
+
+export function createDefaultBghState(projectOverrides?: Partial<BghProjectInfo>): BghState {
+  return {
+    project: {
+      projectName: projectOverrides?.projectName ?? "Gedung Perkantoran Terpadu",
+      location: projectOverrides?.location ?? "Gorontalo",
+      totalFloorAreaM2: projectOverrides?.totalFloorAreaM2 ?? 4000,
+      mainElectricalKva: projectOverrides?.mainElectricalKva ?? 450,
+      floorCount: projectOverrides?.floorCount ?? 5,
+    },
+    items: {
+      a01_rainwaterSiteChecked: undefined,
+      a01_retentionVolumeM3: null,
+      a01_catchmentAreaM2: null,
+      a02_outdoorAutoLight: undefined,
+      a03_ottvRttvWm2: null,
+      a04_wwrPercent: null,
+      a05_passiveSpaceVentilation: undefined,
+      a06_acTempC: 25,
+      a06_acRhPercent: 60,
+      a07_acEfficiencyChecked: undefined,
+      a07_acType: "VRV_VRF",
+      a07_acCop: null,
+      a08_lightingLpdChecked: undefined,
+      a09_switchPer30m2Checked: undefined,
+      a10_occupancySensorChecked: undefined,
+      a11_daylightGroupingChecked: undefined,
+      a12_luxSensorDaylightChecked: undefined,
+      a13_liftTrafficChecked: undefined,
+      a14_liftVvvfChecked: undefined,
+      a15_energySavingsPercent: null,
+
+      b16_submeterChecked: undefined,
+      b17_renewableChecked: undefined,
+      b17_solarKwp: null,
+
+      c18_pdamChecked: undefined,
+      c19_rainwaterHarvestChecked: undefined,
+      c20_greyWaterChecked: undefined,
+      c20_greyWaterMeterChecked: false,
+      c21_blackWaterChecked: undefined,
+      c21_blackWaterMeterChecked: false,
+      c22_groundwaterMeterChecked: undefined,
+      c23_waterBalanceChecked: undefined,
+      c24_totalFixtures: null,
+      c24_efficientFixtures: null,
+
+      d25_freshAirChecked: undefined,
+      d26_co2SensorDenseChecked: undefined,
+      d27_coSensorParkingChecked: undefined,
+      d28_refrigerant: "R32",
+
+      e29_preTreatmentChecked: undefined,
+      e30_fullStpChecked: undefined,
+      e31_effluentStandardChecked: undefined,
+      e31_recycleFunctions: [],
+    },
+    updatedAtIso: new Date().toISOString(),
+  };
+}
+
+function evalTriBool(val: boolean | undefined, trueReason: string, falseReason: string): {
+  status: BghItemStatus;
+  reason: string;
+} {
+  if (val === undefined) return { status: "BELUM_DIISI", reason: "Belum dievaluasi" };
+  if (val) return { status: "MEMENUHI", reason: trueReason };
+  return { status: "TIDAK_MEMENUHI", reason: falseReason };
+}
+
+export function evaluateBghAssessment(state: BghState): BghAssessmentResult {
+  const { project, items } = state;
+
+  const evaluateItem = (def: BghChecklistItemDefinition): BghItemEvaluation => {
+    let status: BghItemStatus = "BELUM_DIISI";
+    let statusReason = "Belum dievaluasi";
+    let bonusPoints = 0;
+    let maxBonusPoints = 0;
+    let measuredSummary = "-";
+    let generatedRksLine = def.rksTemplate;
+
+    switch (def.id) {
+      case "BGH-A01": {
+        const res = evalTriBool(
+          items.a01_rainwaterSiteChecked,
+          "Pengelolaan 100% air hujan durasi min. 2 jam terpenuhi",
+          "Belum memenuhi pengelolaan 100% air hujan 2 jam"
+        );
+        status = res.status;
+        statusReason = res.reason;
+        const volStr =
+          items.a01_retentionVolumeM3 !== null ? `Vol. tampungan ${formatNum(items.a01_retentionVolumeM3, 1)} m³` : "";
+        const areaStr =
+          items.a01_catchmentAreaM2 !== null ? `Luas tangkapan ${formatInt(items.a01_catchmentAreaM2)} m²` : "";
+        measuredSummary = [volStr, areaStr].filter(Boolean).join(" · ") || (items.a01_rainwaterSiteChecked ? "100% Terkelola" : "-");
+        if (volStr || areaStr) {
+          generatedRksLine = `${def.rksTemplate} (Desain rencana: ${measuredSummary}).`;
+        }
+        break;
+      }
+      case "BGH-A02": {
+        const res = evalTriBool(items.a02_outdoorAutoLight, "Kontrol Timer/Photocell aktif", "Belum memakai kontrol otomatis");
+        status = res.status;
+        statusReason = res.reason;
+        measuredSummary = items.a02_outdoorAutoLight ? "Timer / Photocell" : "-";
+        break;
+      }
+      case "BGH-A03": {
+        const val = items.a03_ottvRttvWm2;
+        if (val === null || !Number.isFinite(val)) {
+          status = "BELUM_DIISI";
+          statusReason = "Isi nilai OTTV/RTTV (W/m²)";
+        } else if (val <= 35) {
+          status = "MEMENUHI";
+          statusReason = `Lolos: ${formatNum(val, 2)} ≤ 35,0 W/m²`;
+          measuredSummary = `${formatNum(val, 2)} W/m²`;
+          generatedRksLine = `Selubung bangunan dirancang memenuhi SNI 6389:2020 dengan nilai OTTV/RTTV terhitung sebesar ${formatNum(val, 2)} W/m² (≤ batas maksimum 35,0 W/m²).`;
+        } else {
+          status = "TIDAK_MEMENUHI";
+          statusReason = `Melebihi batas: ${formatNum(val, 2)} > 35,0 W/m²`;
+          measuredSummary = `${formatNum(val, 2)} W/m² (> 35)`;
+        }
+        break;
+      }
+      case "BGH-A04": {
+        const val = items.a04_wwrPercent;
+        if (val === null || !Number.isFinite(val)) {
+          status = "BELUM_DIISI";
+          statusReason = "Isi rasio WWR (%)";
+        } else if (val < 30) {
+          status = "MEMENUHI";
+          statusReason = `Lolos: ${formatNum(val, 1)}% < 30%`;
+          measuredSummary = `${formatNum(val, 1)}%`;
+          generatedRksLine = `Rasio bukaan transparan terhadap dinding luar (WWR) dibatasi sebesar ${formatNum(val, 1)}% (< 30% sesuai SNI 6389:2020).`;
+        } else {
+          status = "TIDAK_MEMENUHI";
+          statusReason = `Melebihi batas: ${formatNum(val, 1)}% ≥ 30%`;
+          measuredSummary = `${formatNum(val, 1)}% (≥ 30%)`;
+        }
+        break;
+      }
+      case "BGH-A05": {
+        const res = evalTriBool(items.a05_passiveSpaceVentilation, "Ruang pasif non-AC dengan ventilasi alami/mekanis", "Ruang pasif masih memakai AC tanpa ventilasi memadai");
+        status = res.status;
+        statusReason = res.reason;
+        measuredSummary = items.a05_passiveSpaceVentilation ? "Non-AC + Ventilasi" : "-";
+        break;
+      }
+      case "BGH-A06": {
+        const t = items.a06_acTempC;
+        const rh = items.a06_acRhPercent;
+        if (t === null || rh === null) {
+          status = "BELUM_DIISI";
+          statusReason = "Isi suhu (°C) dan RH (%)";
+        } else if (t >= 24 && t <= 26 && rh >= 50 && rh <= 70) {
+          status = "MEMENUHI";
+          statusReason = `Lolos: ${formatNum(t, 1)}°C (24–26°C) & RH ${formatInt(rh)}% (50–70%)`;
+          measuredSummary = `${formatNum(t, 1)}°C / ${formatInt(rh)}% RH`;
+          generatedRksLine = `Parameter desain ruangan ber-AC ditetapkan pada temperatur ${formatNum(t, 1)}°C dan kelembapan relatif ${formatInt(rh)}% RH sesuai standar efisiensi Permen PUPR 21/2021.`;
+        } else {
+          status = "TIDAK_MEMENUHI";
+          statusReason = `Di luar rentang (24–26°C, 50–70% RH)`;
+          measuredSummary = `${formatNum(t, 1)}°C / ${formatInt(rh)}% RH`;
+        }
+        break;
+      }
+      case "BGH-A07": {
+        const std = AC_EFFICIENCY_STANDARDS[items.a07_acType];
+        const cop = items.a07_acCop;
+        if (items.a07_acEfficiencyChecked === undefined && cop === null) {
+          status = "BELUM_DIISI";
+          statusReason = "Pilih jenis AC, isi COP & centang";
+        } else if (cop !== null && cop < std.minCop) {
+          status = "TIDAK_MEMENUHI";
+          statusReason = `COP ${formatNum(cop, 2)} < min ${std.minCop} (${std.label})`;
+          measuredSummary = `${std.label} · COP ${formatNum(cop, 2)}`;
+        } else if (items.a07_acEfficiencyChecked || (cop !== null && cop >= std.minCop)) {
+          status = "MEMENUHI";
+          const copText = cop !== null ? `COP ${formatNum(cop, 2)} (≥ ${std.minCop})` : `Sesuai ${std.sniNote}`;
+          statusReason = `Lolos: ${copText}`;
+          measuredSummary = `${std.label}${cop !== null ? ` · COP ${formatNum(cop, 2)}` : ""}`;
+          generatedRksLine = `Sistem pendingin menggunakan tipe ${std.label} berefisiensi tinggi${cop !== null ? ` dengan nilai COP minimum ${formatNum(cop, 2)}` : ""} mengacu ${std.sniNote}.`;
+        } else {
+          status = "TIDAK_MEMENUHI";
+          statusReason = "Efisiensi mesin AC belum memenuhi SNI 6390:2020";
+        }
+        break;
+      }
+      case "BGH-A08": {
+        const res = evalTriBool(items.a08_lightingLpdChecked, "LPD & Lux memenuhi SNI 6197:2020", "LPD melebihi batas SNI 6197:2020");
+        status = res.status;
+        statusReason = res.reason;
+        measuredSummary = items.a08_lightingLpdChecked ? "Sesuai SNI 6197:2020" : "-";
+        break;
+      }
+      case "BGH-A09": {
+        const res = evalTriBool(items.a09_switchPer30m2Checked, "Min. 1 saklar untuk tiap ruang < 30 m²", "Zonasi saklar < 30 m² belum terpenuhi");
+        status = res.status;
+        statusReason = res.reason;
+        measuredSummary = items.a09_switchPer30m2Checked ? "Min. 1 saklar / <30 m²" : "-";
+        break;
+      }
+      case "BGH-A10": {
+        const res = evalTriBool(items.a10_occupancySensorChecked, "Sensor gerak/okupansi dipasang pada ruang fungsi tertentu", "Belum menggunakan occupancy/motion sensor");
+        status = res.status;
+        statusReason = res.reason;
+        measuredSummary = items.a10_occupancySensorChecked ? "Motion/Occupancy Sensor" : "-";
+        break;
+      }
+      case "BGH-A11": {
+        const res = evalTriBool(items.a11_daylightGroupingChecked, "Grouping lampu area daylight dipisah dari area dalam", "Grouping saklar daylight belum dipisah");
+        status = res.status;
+        statusReason = res.reason;
+        measuredSummary = items.a11_daylightGroupingChecked ? "Grouping Terpisah" : "-";
+        break;
+      }
+      case "BGH-A12": {
+        const res = evalTriBool(items.a12_luxSensorDaylightChecked, "Sensor Lux / daylight harvesting aktif", "Belum ada kontrol Lux sensor daylight");
+        status = res.status;
+        statusReason = res.reason;
+        measuredSummary = items.a12_luxSensorDaylightChecked ? "Lux Sensor Aktif" : "-";
+        break;
+      }
+      case "BGH-A13": {
+        const res = evalTriBool(items.a13_liftTrafficChecked, "Traffic analysis lift sesuai SNI 03-6573-2001", "Belum ada perhitungan traffic analysis lift");
+        status = res.status;
+        statusReason = res.reason;
+        measuredSummary = items.a13_liftTrafficChecked ? "SNI 03-6573-2001" : "-";
+        break;
+      }
+      case "BGH-A14": {
+        const res = evalTriBool(items.a14_liftVvvfChecked, "Elevator memakai teknologi hemat energi VVVF", "Lift belum memakai drive VVVF");
+        status = res.status;
+        statusReason = res.reason;
+        measuredSummary = items.a14_liftVvvfChecked ? "VVVF Drive" : "-";
+        break;
+      }
+      case "BGH-A15": {
+        maxBonusPoints = 5;
+        const pct = items.a15_energySavingsPercent;
+        if (pct === null || !Number.isFinite(pct)) {
+          status = "BELUM_DIISI";
+          statusReason = "Isi % penghematan vs baseline";
+        } else {
+          bonusPoints = Math.min(5, Math.floor(Math.max(0, pct) / 2));
+          measuredSummary = `Hemat ${formatNum(pct, 1)}% (+${bonusPoints} poin)`;
+          if (bonusPoints >= 1) {
+            status = "MEMENUHI";
+            statusReason = `Penghematan ${formatNum(pct, 1)}% → +${bonusPoints} dari maks 5 poin bonus`;
+            generatedRksLine = `Target kinerja energi desain mencapai penghematan konsumsi listrik sebesar ${formatNum(pct, 1)}% dibandingkan bangunan baseline SNI (meraih ${bonusPoints} poin bonus BGH).`;
+          } else {
+            status = "TIDAK_MEMENUHI";
+            statusReason = `Penghematan ${formatNum(pct, 1)}% < 2% (0 poin bonus)`;
+          }
+        }
+        break;
+      }
+      case "BGH-B16": {
+        const kva = project.mainElectricalKva;
+        const requiresMandatorySubmeter = kva > 100;
+        if (items.b16_submeterChecked === undefined) {
+          status = "BELUM_DIISI";
+          statusReason = requiresMandatorySubmeter
+            ? `Daya ${formatNum(kva, 0)} kVA > 100 kVA — wajib submeter!`
+            : "Centang ketersediaan kWh/submeter";
+        } else if (items.b16_submeterChecked) {
+          status = "MEMENUHI";
+          statusReason = requiresMandatorySubmeter
+            ? `Wajib > 100 kVA (${formatNum(kva, 0)} kVA): Submeter tersedia`
+            : `Submeter & pemisahan beban tersedia (${formatNum(kva, 0)} kVA)`;
+          measuredSummary = `${formatNum(kva, 0)} kVA · Submeter Aktif`;
+          generatedRksLine = `Dengan kapasitas daya utama ${formatNum(kva, 0)} kVA, Panel PUTR/MDB wajib dilengkapi pengelompokan beban dan submeter digital per sistem utilitas.`;
+        } else {
+          status = "TIDAK_MEMENUHI";
+          statusReason = requiresMandatorySubmeter
+            ? `Daya ${formatNum(kva, 0)} kVA (> 100 kVA) WAJIB memiliki submeter!`
+            : "Pengelompokan beban kWh meter belum terpenuhi";
+          measuredSummary = `${formatNum(kva, 0)} kVA · Tanpa Submeter`;
+        }
+        break;
+      }
+      case "BGH-B17": {
+        const res = evalTriBool(items.b17_renewableChecked, "Rencana PLTS Atap / energi terbarukan tersedia", "Belum direncanakan sumber energi terbarukan");
+        status = res.status;
+        statusReason = res.reason;
+        measuredSummary =
+          items.b17_renewableChecked && items.b17_solarKwp !== null
+            ? `PLTS ${formatNum(items.b17_solarKwp, 1)} kWp`
+            : items.b17_renewableChecked
+            ? "PLTS Atap Aktif"
+            : "-";
+        if (items.b17_renewableChecked && items.b17_solarKwp !== null) {
+          generatedRksLine = `Bangunan direncanakan memanfaatkan energi terbarukan berupa PLTS Atap (Solar PV) berkapasitas ${formatNum(items.b17_solarKwp, 1)} kWp yang tersinkronisasi ke panel utama.`;
+        }
+        break;
+      }
+      case "BGH-C18": {
+        const res = evalTriBool(items.c18_pdamChecked, "Sumber air PDAM / berizin aktif", "Belum memakai sumber air PDAM/berizin");
+        status = res.status;
+        statusReason = res.reason;
+        measuredSummary = items.c18_pdamChecked ? "PDAM" : "-";
+        break;
+      }
+      case "BGH-C19": {
+        const res = evalTriBool(items.c19_rainwaterHarvestChecked, "Sistem Rainwater Harvesting direncanakan", "Belum ada pemanfaatan air hujan");
+        status = res.status;
+        statusReason = res.reason;
+        measuredSummary = items.c19_rainwaterHarvestChecked ? "RWH Aktif" : "-";
+        break;
+      }
+      case "BGH-C20": {
+        maxBonusPoints = 1;
+        if (items.c20_greyWaterChecked === undefined) {
+          status = "BELUM_DIISI";
+          statusReason = "Belum dievaluasi";
+        } else if (items.c20_greyWaterChecked) {
+          status = "MEMENUHI";
+          bonusPoints = items.c20_greyWaterMeterChecked ? 1 : 0;
+          statusReason = bonusPoints
+            ? "Daur ulang Grey Water + Meter Air Terpisah (+1 poin bonus)"
+            : "Daur ulang Grey Water aktif (tambah meter air untuk +1 poin bonus)";
+          measuredSummary = bonusPoints ? "Grey Water + Meter (+1 pt)" : "Grey Water Aktif";
+          if (bonusPoints) {
+            generatedRksLine = `Sistem plambing memisahkan dan mendaur ulang air bekas (grey water) serta memasang meter air khusus pada jalur keluaran daur ulang.`;
+          }
+        } else {
+          status = "TIDAK_MEMENUHI";
+          statusReason = "Belum ada pemanfaatan daur ulang Grey Water";
+        }
+        break;
+      }
+      case "BGH-C21": {
+        maxBonusPoints = 1;
+        if (items.c21_blackWaterChecked === undefined) {
+          status = "BELUM_DIISI";
+          statusReason = "Belum dievaluasi";
+        } else if (items.c21_blackWaterChecked) {
+          status = "MEMENUHI";
+          bonusPoints = items.c21_blackWaterMeterChecked ? 1 : 0;
+          statusReason = bonusPoints
+            ? "Daur ulang Black Water + Meter Air Terpisah (+1 poin bonus)"
+            : "Daur ulang Black Water aktif (tambah meter air untuk +1 poin bonus)";
+          measuredSummary = bonusPoints ? "Black Water + Meter (+1 pt)" : "Black Water Aktif";
+          if (bonusPoints) {
+            generatedRksLine = `Air olahan STP/black water dimanfaatkan kembali melalui instalasi filtrasi lanjutan dan dilengkapi meter air terpisah.`;
+          }
+        } else {
+          status = "TIDAK_MEMENUHI";
+          statusReason = "Belum ada pemanfaatan daur ulang Black Water";
+        }
+        break;
+      }
+      case "BGH-C22": {
+        const res = evalTriBool(items.c22_groundwaterMeterChecked, "Meter air tanah terpasang di tiap titik keluaran", "Belum dipasang meter air tanah");
+        status = res.status;
+        statusReason = res.reason;
+        measuredSummary = items.c22_groundwaterMeterChecked ? "Bermeter Air Tanah" : "-";
+        break;
+      }
+      case "BGH-C23": {
+        const res = evalTriBool(items.c23_waterBalanceChecked, "Perhitungan Neraca Air (Water Balance) tersedia", "Belum ada dokumen Neraca Air");
+        status = res.status;
+        statusReason = res.reason;
+        measuredSummary = items.c23_waterBalanceChecked ? "Water Balance Ada" : "-";
+        break;
+      }
+      case "BGH-C24": {
+        const total = items.c24_totalFixtures;
+        const eff = items.c24_efficientFixtures;
+        if (total === null || eff === null || total <= 0) {
+          status = "BELUM_DIISI";
+          statusReason = "Isi jumlah total & jumlah fixture hemat air";
+        } else {
+          const pct = (Math.min(eff, total) / total) * 100;
+          measuredSummary = `${formatInt(eff)}/${formatInt(total)} (${formatNum(pct, 1)}%)`;
+          if (pct >= 25) {
+            status = "MEMENUHI";
+            statusReason = `Lolos: ${formatNum(pct, 1)}% ≥ 25%`;
+            generatedRksLine = `Pengadaan alat saniter menggunakan ${formatInt(eff)} unit water fixture hemat air dari total ${formatInt(total)} unit (${formatNum(pct, 1)}% ≥ batas minimum 25%).`;
+          } else {
+            status = "TIDAK_MEMENUHI";
+            statusReason = `Kurang: ${formatNum(pct, 1)}% < syarat minimal 25%`;
+          }
+        }
+        break;
+      }
+      case "BGH-D25": {
+        const res = evalTriBool(items.d25_freshAirChecked, "Suplai fresh air memenuhi SNI 03-6572-2001", "Ventilasi fresh air belum memadai");
+        status = res.status;
+        statusReason = res.reason;
+        measuredSummary = items.d25_freshAirChecked ? "SNI 03-6572-2001" : "-";
+        break;
+      }
+      case "BGH-D26": {
+        const res = evalTriBool(items.d26_co2SensorDenseChecked, "Sensor CO2 + kontrol exhaust ≤ 1000 ppm aktif", "Ruang padat belum dilengkapi sensor CO2");
+        status = res.status;
+        statusReason = res.reason;
+        measuredSummary = items.d26_co2SensorDenseChecked ? "Sensor CO2 ≤ 1000 ppm" : "-";
+        break;
+      }
+      case "BGH-D27": {
+        const res = evalTriBool(items.d27_coSensorParkingChecked, "Sensor CO parkir tertutup + jet fan ≤ 25 ppm aktif", "Parkir tertutup belum dilengkapi sensor CO");
+        status = res.status;
+        statusReason = res.reason;
+        measuredSummary = items.d27_coSensorParkingChecked ? "Sensor CO ≤ 25 ppm" : "-";
+        break;
+      }
+      case "BGH-D28": {
+        const ref = items.d28_refrigerant;
+        if (!ref) {
+          status = "BELUM_DIISI";
+          statusReason = "Pilih jenis refrigeran mesin AC";
+        } else {
+          const found = REFRIGERANT_OPTIONS.find((r) => r.value === ref);
+          if (found?.compliant) {
+            status = "MEMENUHI";
+            statusReason = `Lolos: ${found.value} memiliki ODP = 0 (GWP ${found.gwp})`;
+            measuredSummary = `${found.value} (ODP = 0)`;
+            generatedRksLine = `Seluruh unit sistem pendingin udara wajib menggunakan refrigeran ${found.value} dengan nilai Ozone Depletion Potential (ODP) = 0.`;
+          } else {
+            status = "TIDAK_MEMENUHI";
+            statusReason = `DILARANG: ${ref} memiliki ODP = ${found?.odp ?? ">0"} (bukan ODP 0)`;
+            measuredSummary = `${ref} (ODP > 0)`;
+          }
+        }
+        break;
+      }
+      case "BGH-E29": {
+        const res = evalTriBool(items.e29_preTreatmentChecked, "Pra-pengolahan (bak kontrol, grease trap, bar screen) tersedia", "Unit pra-pengolahan air limbah belum lengkap");
+        status = res.status;
+        statusReason = res.reason;
+        measuredSummary = items.e29_preTreatmentChecked ? "Grease Trap & Bar Screen" : "-";
+        break;
+      }
+      case "BGH-E30": {
+        const res = evalTriBool(items.e30_fullStpChecked, "Fasilitas IPAL/STP pengolahan biologi/kimia & lumpur lengkap", "Fasilitas IPAL/STP lengkap belum tersedia");
+        status = res.status;
+        statusReason = res.reason;
+        measuredSummary = items.e30_fullStpChecked ? "IPAL/STP Lengkap" : "-";
+        break;
+      }
+      case "BGH-E31": {
+        const funcs = items.e31_recycleFunctions ?? [];
+        const bm = items.e31_effluentStandardChecked;
+        if (bm === undefined && funcs.length === 0) {
+          status = "BELUM_DIISI";
+          statusReason = "Centang baku mutu & pilih ≥ 2 fungsi daur ulang";
+        } else if (bm && funcs.length >= 2) {
+          status = "MEMENUHI";
+          const labels = funcs
+            .map((id) => WATER_RECYCLE_FUNCTION_OPTIONS.find((o) => o.id === id)?.label ?? id)
+            .join(", ");
+          statusReason = `Lolos: Baku mutu terpenuhi + ${funcs.length} fungsi daur ulang`;
+          measuredSummary = `Baku Mutu + ${funcs.length} fungsi`;
+          generatedRksLine = `Efluen STP memenuhi baku mutu peraturan perundang-undangan dan air hasil daur ulang dimanfaatkan untuk ${funcs.length} fungsi sekaligus (${labels}).`;
+        } else {
+          status = "TIDAK_MEMENUHI";
+          statusReason = !bm
+            ? "Baku mutu efluen belum dicentang memenuhi"
+            : `Perlu ≥ 2 fungsi pemanfaatan air daur ulang (baru ${funcs.length})`;
+          measuredSummary = `${funcs.length} fungsi dipilih`;
+        }
+        break;
+      }
+    }
+
+    return {
+      def,
+      status,
+      statusReason,
+      bonusPoints,
+      maxBonusPoints,
+      measuredSummary,
+      generatedRksLine,
+    };
+  };
+
+  const evaluations = BGH_CHECKLIST_CATALOG.map(evaluateItem);
+  const categoryIds: BghCategoryId[] = ["A", "B", "C", "D", "E"];
+
+  const categories: BghCategorySummary[] = categoryIds.map((catId) => {
+    const catEvals = evaluations.filter((e) => e.def.category === catId);
+    const mandatory = catEvals.filter((e) => !e.def.isBonusItem);
+    const memenuhiCount = catEvals.filter((e) => e.status === "MEMENUHI").length;
+    const tidakMemenuhiCount = catEvals.filter((e) => e.status === "TIDAK_MEMENUHI").length;
+    const belumDiisiCount = catEvals.filter((e) => e.status === "BELUM_DIISI").length;
+    const mandatoryPassCount = mandatory.filter((e) => e.status === "MEMENUHI").length;
+    const compliancePct =
+      mandatory.length > 0 ? Number(((mandatoryPassCount / mandatory.length) * 100).toFixed(1)) : 0;
+    const bonusPointsEarned = catEvals.reduce((s, e) => s + e.bonusPoints, 0);
+    const maxBonus = catEvals.reduce((s, e) => s + e.maxBonusPoints, 0);
+
+    return {
+      id: catId,
+      title: BGH_CATEGORY_META[catId].title,
+      shortTitle: BGH_CATEGORY_META[catId].shortTitle,
+      totalItems: catEvals.length,
+      mandatoryItems: mandatory.length,
+      memenuhiCount,
+      tidakMemenuhiCount,
+      belumDiisiCount,
+      compliancePct,
+      bonusPointsEarned,
+      maxBonusPoints: maxBonus,
+    };
+  });
+
+  const mandatoryEvals = evaluations.filter((e) => !e.def.isBonusItem);
+  const mandatoryTotal = mandatoryEvals.length;
+  const mandatoryPassed = mandatoryEvals.filter((e) => e.status === "MEMENUHI").length;
+  const mandatoryFailed = mandatoryEvals.filter((e) => e.status === "TIDAK_MEMENUHI").length;
+  const mandatoryUnfilled = mandatoryEvals.filter((e) => e.status === "BELUM_DIISI").length;
+  const mandatoryCompliancePct =
+    mandatoryTotal > 0 ? Number(((mandatoryPassed / mandatoryTotal) * 100).toFixed(1)) : 0;
+  const totalPassedAll = evaluations.filter((e) => e.status === "MEMENUHI").length;
+  const totalBonusPoints = evaluations.reduce((s, e) => s + e.bonusPoints, 0);
+  const maxBonusPoints = evaluations.reduce((s, e) => s + e.maxBonusPoints, 0);
+
+  const eligibilityStatus: "MEMENUHI" | "PERLU_PERBAIKAN" =
+    mandatoryCompliancePct >= 80 && mandatoryFailed === 0 ? "MEMENUHI" : "PERLU_PERBAIKAN";
+  const eligibilityLabel =
+    eligibilityStatus === "MEMENUHI"
+      ? totalBonusPoints >= 5
+        ? "MEMENUHI — KUALIFIKASI UTAMA"
+        : "MEMENUHI STANDAR BGH MEP"
+      : "PERLU PERBAIKAN / KELENGKAPAN";
+
+  return {
+    evaluations,
+    categories,
+    mandatoryTotal,
+    mandatoryPassed,
+    mandatoryFailed,
+    mandatoryUnfilled,
+    mandatoryCompliancePct,
+    totalPassedAll,
+    totalBonusPoints,
+    maxBonusPoints,
+    eligibilityStatus,
+    eligibilityLabel,
+  };
+}
+
+export function generateBghRksNarrative(
+  state: BghState,
+  assessment: BghAssessmentResult
+): string {
+  const { project } = state;
+  const lines: string[] = [
+    `SPESIFIKASI TEKNIS (RKS) & CATATAN PERENCANAAN DED — BANGUNAN GEDUNG HIJAU (BGH) BIDANG MEP`,
+    `Mengacu pada Permen PUPR No. 21 Tahun 2021 & Standar Nasional Indonesia (SNI)`,
+    `================================================================================`,
+    `Proyek            : ${project.projectName}`,
+    `Lokasi            : ${project.location}`,
+    `Luas Lantai Total : ${formatInt(project.totalFloorAreaM2)} m² (${project.floorCount} Lantai)`,
+    `Kapasitas Listrik : ${formatInt(project.mainElectricalKva)} kVA`,
+    `Pemenuhan Wajib   : ${assessment.mandatoryPassed}/${assessment.mandatoryTotal} (${assessment.mandatoryCompliancePct}%) · Poin Bonus: ${assessment.totalBonusPoints}/${assessment.maxBonusPoints} poin`,
+    ``,
+  ];
+
+  for (const cat of assessment.categories) {
+    const passedItems = assessment.evaluations.filter(
+      (e) => e.def.category === cat.id && e.status === "MEMENUHI"
+    );
+    lines.push(`${cat.title.toUpperCase()}`);
+    if (passedItems.length === 0) {
+      lines.push(`  - (Belum ada item berstatus MEMENUHI pada kategori ini.)`);
+    } else {
+      passedItems.forEach((ev, idx) => {
+        lines.push(
+          `  ${idx + 1}. [${ev.def.id} · ${ev.def.subCategory}] ${ev.generatedRksLine} [Acuan: ${ev.def.sniReference}]`
+        );
+      });
+    }
+    lines.push(``);
+  }
+
+  return lines.join("\n");
+}
+
+export function exportBghToCsv(state: BghState, assessment: BghAssessmentResult) {
+  const esc = (v: string | number) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  const headers = [
+    "No",
+    "ID",
+    "Kategori",
+    "Sub-Kategori",
+    "Kriteria Teknis",
+    "Standar SNI",
+    "Nilai Terukur",
+    "Status",
+    "Keterangan Validasi",
+    "Poin Bonus",
+    "Rekomendasi RKS / DED",
+  ];
+
+  const rows = assessment.evaluations.map((ev) => [
+    ev.def.number,
+    ev.def.id,
+    ev.def.category,
+    ev.def.subCategory,
+    ev.def.title,
+    ev.def.sniReference,
+    ev.measuredSummary,
+    ev.status,
+    ev.statusReason,
+    ev.bonusPoints,
+    ev.generatedRksLine,
+  ]);
+
+  const csvContent =
+    "\uFEFF" +
+    [
+      `Proyek,${esc(state.project.projectName)},Lokasi,${esc(state.project.location)},Luas (m2),${state.project.totalFloorAreaM2},Listrik (kVA),${state.project.mainElectricalKva}`,
+      `Kepatuhan Wajib (%),${assessment.mandatoryCompliancePct}%,Total Bonus Poin,${assessment.totalBonusPoints}/${assessment.maxBonusPoints},Status,${esc(assessment.eligibilityLabel)}`,
+      "",
+      headers.map(esc).join(","),
+      ...rows.map((r) => r.map(esc).join(",")),
+    ].join("\r\n");
+
+  const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `Audit-BGH-MEP-${state.project.projectName.toLowerCase().replace(/[^a-z0-9]+/g, "-")}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function exportBghToExcel(state: BghState, assessment: BghAssessmentResult) {
+  const wb = XLSX.utils.book_new();
+
+  const summaryRows: (string | number)[][] = [
+    ["LAPORAN AUDIT & PERENCANAAN BANGUNAN GEDUNG HIJAU (BGH) — BIDANG MEP"],
+    ["Standar Acuan", "Permen PUPR No. 21 Tahun 2021 & SNI Terkait"],
+    ["Nama Proyek", state.project.projectName],
+    ["Lokasi", state.project.location],
+    ["Luas Lantai Total (m²)", state.project.totalFloorAreaM2],
+    ["Jumlah Lantai", state.project.floorCount],
+    ["Kapasitas Listrik Utama (kVA)", state.project.mainElectricalKva],
+    ["Pemenuhan Kriteria Wajib", `${assessment.mandatoryPassed} / ${assessment.mandatoryTotal} (${assessment.mandatoryCompliancePct}%)`],
+    ["Total Poin Bonus BGH", `${assessment.totalBonusPoints} / ${assessment.maxBonusPoints} poin`],
+    ["Status Kelayakan", assessment.eligibilityLabel],
+    [],
+    ["RINGKASAN PER KATEGORI", "MEMENUHI", "TIDAK MEMENUHI", "BELUM DIISI", "% WAJIB", "POIN BONUS"],
+    ...assessment.categories.map((c) => [
+      c.title,
+      c.memenuhiCount,
+      c.tidakMemenuhiCount,
+      c.belumDiisiCount,
+      `${c.compliancePct}%`,
+      `${c.bonusPointsEarned}/${c.maxBonusPoints}`,
+    ]),
+  ];
+  const wsSummary = XLSX.utils.aoa_to_sheet(summaryRows);
+  wsSummary["!cols"] = [{ wch: 46 }, { wch: 16 }, { wch: 16 }, { wch: 14 }, { wch: 14 }, { wch: 14 }];
+  XLSX.utils.book_append_sheet(wb, wsSummary, "Ringkasan_BGH");
+
+  const detailRows: (string | number)[][] = [
+    [
+      "No",
+      "ID",
+      "Kategori",
+      "Sub-Kategori",
+      "Judul Kriteria",
+      "Standar SNI",
+      "Nilai / Input",
+      "Status",
+      "Keterangan Validasi",
+      "Poin Bonus",
+      "Narasi RKS / Catatan DED",
+    ],
+    ...assessment.evaluations.map((ev) => [
+      ev.def.number,
+      ev.def.id,
+      ev.def.category,
+      ev.def.subCategory,
+      ev.def.title,
+      ev.def.sniReference,
+      ev.measuredSummary,
+      ev.status,
+      ev.statusReason,
+      ev.bonusPoints,
+      ev.generatedRksLine,
+    ]),
+  ];
+  const wsDetail = XLSX.utils.aoa_to_sheet(detailRows);
+  wsDetail["!cols"] = [
+    { wch: 5 },
+    { wch: 10 },
+    { wch: 9 },
+    { wch: 28 },
+    { wch: 36 },
+    { wch: 30 },
+    { wch: 24 },
+    { wch: 16 },
+    { wch: 36 },
+    { wch: 11 },
+    { wch: 60 },
+  ];
+  XLSX.utils.book_append_sheet(wb, wsDetail, "Checklist_31_Item");
+
+  XLSX.writeFile(
+    wb,
+    `Audit-BGH-MEP-${state.project.projectName.toLowerCase().replace(/[^a-z0-9]+/g, "-")}.xlsx`
+  );
+}
