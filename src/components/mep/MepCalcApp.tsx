@@ -24,6 +24,7 @@ import {
   Snowflake,
   Sun,
   Waves,
+  Wind,
   Zap,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -98,6 +99,7 @@ import { ModuleL14LowCurrent } from "./ModuleL14LowCurrent";
 import { ModuleL15Elevator } from "./ModuleL15Elevator";
 import { ModuleL16Ottv } from "./ModuleL16Ottv";
 import { ModuleL17Bgh } from "./ModuleL17Bgh";
+import { ModuleL18Co2Sensor } from "./ModuleL18Co2Sensor";
 import { PrintableReportSheet } from "./PrintableReportSheet";
 
 type ModuleTabId =
@@ -119,6 +121,7 @@ type ModuleTabId =
   | "elevator"
   | "ottv"
   | "bgh"
+  | "co2_ventilation"
   | "history";
 
 const NAV_ITEMS: {
@@ -147,6 +150,7 @@ const NAV_ITEMS: {
   { id: "elevator", code: "L-15", label: "Kebutuhan Lift", sni: "SNI 03-6573-2001", icon: ArrowUpDown },
   { id: "ottv", code: "L-16", label: "OTTV Selubung", sni: "SNI 6389:2020", icon: Sun },
   { id: "bgh", code: "L-17", label: "Audit BGH (31 Item)", sni: "Permen PUPR 21/2021", icon: Leaf },
+  { id: "co2_ventilation", code: "L-18", label: "Sensor CO2 & DCV", sni: "Permen PUPR 21/2021 · SNI 6390", icon: Wind },
 ];
 
 function resolveDrainageSyncInput(
@@ -1502,6 +1506,14 @@ export function MepCalcApp() {
 
             {activeTab === "bgh" && (
               <ModuleL17Bgh syncSnapshot={activeBghSyncSnapshot} />
+            )}
+
+            {activeTab === "co2_ventilation" && (
+              <ModuleL18Co2Sensor
+                projectName={committedInputs.global.projectName}
+                projectLocation={committedInputs.global.projectLocation}
+                importedRooms={committedInputs.global.importedRooms}
+              />
             )}
 
             {activeTab === "history" && (
