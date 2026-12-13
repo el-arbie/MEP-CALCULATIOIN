@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useReactToPrint } from "react-to-print";
 import {
   AlertTriangle,
+  ArrowDownRight,
   Award,
   Check,
   CheckCircle2,
@@ -17,6 +18,7 @@ import {
   Link2,
   Printer,
   RotateCcw,
+  Scale,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
@@ -27,11 +29,13 @@ import {
   Bar,
   BarChart,
   CartesianGrid,
+  Legend,
   PolarAngleAxis,
   PolarGrid,
   PolarRadiusAxis,
   Radar,
   RadarChart,
+  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -53,6 +57,7 @@ import {
   applyBghAutoSync,
   BGH_CATEGORY_META,
   BGH_STORAGE_KEY,
+  buildBghBaselineComparison,
   createDefaultBghState,
   evaluateBghAssessment,
   exportBghToCsv,
@@ -61,6 +66,7 @@ import {
   REFRIGERANT_OPTIONS,
   WATER_RECYCLE_FUNCTION_OPTIONS,
   type AcSystemKind,
+  type BghBaselineRowStatus,
   type BghCategoryId,
   type BghChecklistInputs,
   type BghInputMode,
@@ -71,6 +77,16 @@ import {
   type BghState,
   type RefrigerantKind,
 } from "@/lib/sni/bgh";
+import {
+  calculateRttv,
+  RTTV_STORAGE_KEY,
+  type RttvProjectConfig,
+} from "@/lib/sni/rttv";
+import {
+  calculateWaterBalance,
+  WATER_BALANCE_STORAGE_KEY,
+  type WaterBalanceInput,
+} from "@/lib/sni/waterBalance";
 import { formatInt, formatNum } from "@/lib/utils";
 import { BghPrintableReport } from "./BghPrintableReport";
 import { FreeNumberInput } from "./FreeNumberInput";
@@ -268,6 +284,12 @@ export function ModuleL17Bgh({ syncSnapshot }: ModuleL17BghProps) {
   const [copiedRks, setCopiedRks] = useState(false);
   const [openTooltipId, setOpenTooltipId] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [localExtraMetrics, setLocalExtraMetrics] = useState<
+    Pick<
+      BghMepSyncSnapshot,
+      "waterDemandM3Day" | "waterPrimaryM3Day" | "waterSavingsPct" | "rttvWm2"
+    >
+  >({});
 
   const inputMode: BghInputMode = state.inputMode ?? "AUTO";
   const isAutoSynced = inputMode === "AUTO" && Boolean(syncSnapshot);
@@ -295,9 +317,41 @@ export function ModuleL17Bgh({ syncSnapshot }: ModuleL17BghProps) {
       }
     } catch {
       // Abaikan localStorage korup
-    } finally {
-      setHydrated(true);
     }
+
+    // Muat ringkasan Neraca Air & RTTV dari modul kalkulator jika tersimpan
+    const extra: Pick<
+      BghMepSyncSnapshot,
+      "waterDemandM3Day" | "waterPrimaryM3Day" | "waterSavingsPct" | "rttvWm2"
+    > = {};
+    try {
+      const wbRaw = window.localStorage.getItem(WATER_BALANCE_STORAGE_KEY);
+      if (wbRaw) {
+        const wbParsed = JSON.parse(wbRaw) as WaterBalanceInput;
+        if (wbParsed && typeof wbParsed.capacityCount === "number") {
+          const wbRes = calculateWaterBalance(wbParsed);
+          extra.waterDemandM3Day = wbRes.totalDemandM3Day;
+          extra.waterPrimaryM3Day = wbRes.primarySupplyM3Day;
+          extra.waterSavingsPct = wbRes.waterSavingsPct;
+        }
+      }
+    } catch {
+      // Abaikan error parsing water balance
+    }
+    try {
+      const rttvRaw = window.localStorage.getItem(RTTV_STORAGE_KEY);
+      if (rttvRaw) {
+        const rttvParsed = JSON.parse(rttvRaw) as RttvProjectConfig;
+        if (rttvParsed && Array.isArray(rttvParsed.zones) && rttvParsed.zones.length > 0) {
+          const rttvRes = calculateRttv(rttvParsed.zones);
+          extra.rttvWm2 = Number(rttvRes.overallRttvWm2.toFixed(2));
+        }
+      }
+    } catch {
+      // Abaikan error parsing rttv
+    }
+    setLocalExtraMetrics(extra);
+    setHydrated(true);
   }, []);
 
   // Auto-save ke localStorage tiap perubahan
@@ -315,10 +369,34 @@ export function ModuleL17Bgh({ syncSnapshot }: ModuleL17BghProps) {
     [state, isAutoSynced, syncSnapshot]
   );
 
+  const enrichedSnapshot = useMemo<BghMepSyncSnapshot | undefined>(
+    () =>
+      syncSnapshot
+        ? {
+            ...localExtraMetrics,
+            ...syncSnapshot,
+          }
+        : Object.keys(localExtraMetrics).length > 0
+          ? {
+              projectName: effectiveState.project.projectName,
+              location: effectiveState.project.location,
+              totalFloorAreaM2: effectiveState.project.totalFloorAreaM2,
+              floorCount: effectiveState.project.floorCount,
+              mainElectricalKva: effectiveState.project.mainElectricalKva,
+              ...localExtraMetrics,
+            }
+          : undefined,
+    [syncSnapshot, localExtraMetrics, effectiveState.project]
+  );
+
   const assessment = useMemo(() => evaluateBghAssessment(effectiveState), [effectiveState]);
   const rksNarrative = useMemo(
     () => generateBghRksNarrative(effectiveState, assessment),
     [effectiveState, assessment]
+  );
+  const baselineComparison = useMemo(
+    () => buildBghBaselineComparison(effectiveState, assessment, enrichedSnapshot),
+    [effectiveState, assessment, enrichedSnapshot]
   );
 
   const updateProject = (patch: Partial<BghProjectInfo>) => {
@@ -1497,6 +1575,235 @@ export function ModuleL17Bgh({ syncSnapshot }: ModuleL17BghProps) {
         </Card>
       </div>
 
+      {/* Perbandingan Baseline SNI / Konvensional vs Hasil Desain BGH */}
+      <Card className="border-emerald-200 bg-white shadow-sm">
+        <CardHeader className="border-b border-slate-100 bg-slate-50/70 pb-3 pt-3.5 px-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <CardTitle className="text-sm sm:text-base flex items-center gap-2 text-slate-900">
+                <Scale className="h-4 w-4 text-emerald-600" />
+                <span>Perbandingan Baseline SNI / Konvensional vs Hasil Desain BGH</span>
+              </CardTitle>
+              <CardDescription className="text-[11px]">
+                Evaluasi komparatif antara nilai patokan standar SNI / bangunan konvensional (Baseline = 100%) dengan capaian rancangan BGH aktual proyek ini.
+              </CardDescription>
+            </div>
+            <Badge
+              className={
+                baselineComparison.summary.overallVerdict === "UNGGUL_BGH"
+                  ? "bg-emerald-600 text-white text-[10px]"
+                  : baselineComparison.summary.overallVerdict === "MEMENUHI_BASELINE"
+                    ? "bg-cyan-600 text-white text-[10px]"
+                    : "bg-amber-600 text-white text-[10px]"
+              }
+            >
+              {baselineComparison.summary.overallVerdictLabel}
+            </Badge>
+          </div>
+        </CardHeader>
+
+        <CardContent className="p-4 space-y-4">
+          {/* 4 Kartu Delta Utama */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50/60 p-3">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-emerald-900">
+                Parameter Lebih Hemat
+              </div>
+              <div className="mt-1 flex items-baseline gap-1.5">
+                <span className="font-mono text-2xl font-bold text-emerald-800">
+                  {baselineComparison.summary.betterThanBaselineCount}
+                </span>
+                <span className="text-xs font-mono text-slate-600">
+                  / {baselineComparison.summary.evaluatedCount} terukur
+                </span>
+              </div>
+              <p className="mt-1 text-[11px] text-slate-600">
+                {baselineComparison.summary.compliantOrBetterCount} parameter lolos minimal baseline
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-600">
+                Estimasi IKE Listrik (vs 240)
+              </div>
+              <div className="mt-1 flex items-baseline gap-1.5">
+                <span className="font-mono text-2xl font-bold text-slate-900">
+                  {baselineComparison.summary.bghIkeKwhM2Yr !== null
+                    ? `${formatNum(baselineComparison.summary.bghIkeKwhM2Yr, 1)}`
+                    : "-"}
+                </span>
+                <span className="text-xs font-mono text-slate-500">kWh/m²/thn</span>
+              </div>
+              <p className="mt-1 text-[11px] text-emerald-700 font-medium flex items-center gap-1">
+                <ArrowDownRight className="h-3.5 w-3.5" />
+                {baselineComparison.summary.energySavingsPct !== null
+                  ? `Hemat ${baselineComparison.summary.energySavingsPct}% vs Baseline 240 kWh/m²/thn`
+                  : "Isi BGH-A15 atau PLTS B17 untuk melihat proyeksi IKE"}
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-cyan-200 bg-cyan-50/60 p-3">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-cyan-900">
+                Penghematan Air Primer
+              </div>
+              <div className="mt-1 flex items-baseline gap-1.5">
+                <span className="font-mono text-2xl font-bold text-cyan-800">
+                  {baselineComparison.summary.waterSavingsPct !== null
+                    ? `${formatNum(baselineComparison.summary.waterSavingsPct, 1)}%`
+                    : "-"}
+                </span>
+                <span className="text-xs font-mono text-slate-500">vs 100% PDAM</span>
+              </div>
+              <p className="mt-1 text-[11px] text-slate-600">
+                {baselineComparison.summary.waterSavingsPct !== null
+                  ? "Tersinkronisasi dari modul Neraca Air BGH"
+                  : "Buka tab Neraca Air BGH untuk data m³/hari aktual"}
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-600">
+                Selisih Skor BGH (vs 80%)
+              </div>
+              <div className="mt-1 flex items-baseline gap-1.5">
+                <span
+                  className={`font-mono text-2xl font-bold ${
+                    baselineComparison.summary.complianceGapPct >= 0
+                      ? "text-emerald-700"
+                      : "text-amber-700"
+                  }`}
+                >
+                  {baselineComparison.summary.complianceGapPct >= 0 ? "+" : ""}
+                  {baselineComparison.summary.complianceGapPct}%
+                </span>
+                <span className="text-xs font-mono text-slate-500">
+                  ({assessment.mandatoryCompliancePct}% aktual)
+                </span>
+              </div>
+              <p className="mt-1 text-[11px] text-slate-600">
+                Ambang minimal kelayakan wajib BGH adalah 80%
+              </p>
+            </div>
+          </div>
+
+          {/* Grafik Batang Komparasi Baseline (100%) vs Desain BGH */}
+          {baselineComparison.chartData.length > 0 && (
+            <div className="rounded-lg border border-slate-200 bg-slate-50/40 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                <div>
+                  <div className="text-xs font-bold text-slate-800">
+                    Indeks Konsumsi / Rasio Desain BGH terhadap Baseline SNI (Baseline = 100%)
+                  </div>
+                  <p className="text-[11px] text-slate-500">
+                    Nilai Desain BGH di bawah garis 100% menunjukkan penghematan beban energi, selubung, atau air dibandingkan patokan baseline.
+                  </p>
+                </div>
+              </div>
+              <div className="h-60 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart
+                    data={baselineComparison.chartData}
+                    margin={{ top: 10, right: 16, left: -12, bottom: 0 }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                    <XAxis dataKey="name" tick={{ fontSize: 11 }} />
+                    <YAxis domain={[0, "auto"]} tick={{ fontSize: 10 }} unit="%" />
+                    <ReferenceLine
+                      y={100}
+                      stroke="#64748b"
+                      strokeDasharray="4 4"
+                      label={{ value: "Baseline 100%", position: "insideTopRight", fontSize: 10, fill: "#475569" }}
+                    />
+                    <Tooltip
+                      contentStyle={{ fontSize: "11px" }}
+                      formatter={(value: unknown, name: unknown, item: { payload?: { baselineDisplay?: string; bghDisplay?: string } }) => {
+                        const rawInfo =
+                          name === "Baseline"
+                            ? item?.payload?.baselineDisplay
+                            : item?.payload?.bghDisplay;
+                        return [`${value}% (${rawInfo ?? "-"})`, String(name)];
+                      }}
+                    />
+                    <Legend wrapperStyle={{ fontSize: "11px" }} />
+                    <Bar dataKey="Baseline" fill="#94a3b8" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="Desain BGH" fill="#059669" radius={[4, 4, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+          )}
+
+          {/* Tabel Perbandingan Baseline vs BGH */}
+          <div className="overflow-x-auto rounded-lg border border-slate-200">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-800 text-white text-[11px] uppercase tracking-wide">
+                <tr>
+                  <th className="px-3 py-2">Parameter MEP</th>
+                  <th className="px-3 py-2">Acuan SNI / Regulasi</th>
+                  <th className="px-3 py-2">Baseline SNI / Konvensional</th>
+                  <th className="px-3 py-2">Hasil Desain BGH</th>
+                  <th className="px-3 py-2">Selisih / Dampak Penghematan</th>
+                  <th className="px-3 py-2 text-center">Evaluasi</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 bg-white">
+                {baselineComparison.rows.map((row) => {
+                  const statusBadgeMap: Record<
+                    BghBaselineRowStatus,
+                    { label: string; cls: string }
+                  > = {
+                    LEBIH_HEMAT: {
+                      label: "LEBIH HEMAT",
+                      cls: "bg-emerald-100 text-emerald-800 border-emerald-300",
+                    },
+                    SESUAI_BASELINE: {
+                      label: "SESUAI BASELINE",
+                      cls: "bg-cyan-100 text-cyan-800 border-cyan-300",
+                    },
+                    BOROS: {
+                      label: "PERLU OPTIMASI",
+                      cls: "bg-rose-100 text-rose-800 border-rose-300",
+                    },
+                    BELUM_TERISI: {
+                      label: "BELUM TERISI",
+                      cls: "bg-slate-100 text-slate-600 border-slate-300",
+                    },
+                  };
+                  const badge = statusBadgeMap[row.status];
+                  return (
+                    <tr key={row.id} className="hover:bg-slate-50/70">
+                      <td className="px-3 py-2 align-top">
+                        <div className="font-semibold text-slate-900">{row.parameter}</div>
+                        <div className="text-[10px] text-slate-500">{row.note}</div>
+                      </td>
+                      <td className="px-3 py-2 align-top font-mono text-[11px] text-slate-600 whitespace-nowrap">
+                        {row.standardRef}
+                      </td>
+                      <td className="px-3 py-2 align-top font-mono text-[11px] text-slate-700">
+                        {row.baselineLabel}
+                      </td>
+                      <td className="px-3 py-2 align-top font-mono text-[11px] font-bold text-emerald-800">
+                        {row.bghLabel}
+                      </td>
+                      <td className="px-3 py-2 align-top text-[11px] text-slate-700">
+                        {row.deltaLabel}
+                      </td>
+                      <td className="px-3 py-2 align-top text-center whitespace-nowrap">
+                        <span
+                          className={`inline-block rounded-full border px-2 py-0.5 text-[10px] font-semibold ${badge.cls}`}
+                        >
+                          {badge.label}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </CardContent>
+      </Card>
+
       {/* Panel Generator Narasi RKS & DED BGH */}
       {showRksPanel && (
         <Card className="border-emerald-300 bg-white shadow-sm">
@@ -1689,6 +1996,7 @@ export function ModuleL17Bgh({ syncSnapshot }: ModuleL17BghProps) {
           state={effectiveState}
           assessment={assessment}
           rksNarrative={rksNarrative}
+          baselineComparison={baselineComparison}
         />
       </div>
     </div>

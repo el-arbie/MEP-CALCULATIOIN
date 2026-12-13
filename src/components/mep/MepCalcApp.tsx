@@ -993,6 +993,11 @@ export function MepCalcApp() {
       hasFreshAirSupply:
         res.hvacResult.totalFreshAirCfm > 0 && res.hvacInput.freshAirCfmPerPerson > 0,
       lightingPass: res.lightingResult.sniStatus === "PASS",
+      lightingLpdWm2: Number(res.lightingResult.lpdWattPerM2.toFixed(2)),
+      lightingMaxLpdWm2: Number(res.lightingResult.maxLpdLimit.toFixed(2)),
+      lightingTotalKw: Number(res.lightingResult.totalBuildingLightingKw.toFixed(2)),
+      hvacCompressorKw: Number(res.hvacResult.estimatedCompressorElecKw.toFixed(2)),
+      hvacTotalTr: Number(res.hvacResult.totalCoolingTr.toFixed(2)),
       hasElevatorAnalysis: res.elevatorResult.finalUnitCount >= 0,
       elevatorVvvf: res.elevatorInput.driveType !== "HYDRAULIC",
       pdamActive: res.waterInput.pdamSupplyRatio > 0 && res.waterResult.pdamSupplyQsM3 > 0,

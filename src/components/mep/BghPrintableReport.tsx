@@ -1,7 +1,11 @@
 "use client";
 
 import { forwardRef } from "react";
-import type { BghAssessmentResult, BghState } from "@/lib/sni/bgh";
+import type {
+  BghAssessmentResult,
+  BghBaselineComparisonResult,
+  BghState,
+} from "@/lib/sni/bgh";
 import { PATENTED_MEP_CONSULTANT } from "@/lib/sni/defaults";
 import { formatInt } from "@/lib/utils";
 
@@ -9,10 +13,11 @@ interface BghPrintableReportProps {
   state: BghState;
   assessment: BghAssessmentResult;
   rksNarrative: string;
+  baselineComparison?: BghBaselineComparisonResult;
 }
 
 export const BghPrintableReport = forwardRef<HTMLDivElement, BghPrintableReportProps>(
-  function BghPrintableReport({ state, assessment, rksNarrative }, ref) {
+  function BghPrintableReport({ state, assessment, rksNarrative, baselineComparison }, ref) {
     const { project } = state;
 
     return (
@@ -94,6 +99,46 @@ export const BghPrintableReport = forwardRef<HTMLDivElement, BghPrintableReportP
             ))}
           </tbody>
         </table>
+
+        {baselineComparison && (
+          <>
+            <h2 className="text-xs font-bold uppercase tracking-wider text-emerald-900 mb-1.5">
+              Perbandingan Baseline SNI / Konvensional vs Hasil Desain BGH ({baselineComparison.summary.overallVerdictLabel})
+            </h2>
+            <table className="w-full border-collapse border border-slate-300 mb-4 text-[9.5px]">
+              <thead>
+                <tr className="bg-slate-800 text-white">
+                  <th className="border border-slate-700 px-1.5 py-1 text-left">Parameter MEP</th>
+                  <th className="border border-slate-700 px-1.5 py-1 text-left">Acuan</th>
+                  <th className="border border-slate-700 px-1.5 py-1 text-left">Baseline SNI / Konvensional</th>
+                  <th className="border border-slate-700 px-1.5 py-1 text-left">Desain BGH</th>
+                  <th className="border border-slate-700 px-1.5 py-1 text-left">Selisih / Penghematan</th>
+                  <th className="border border-slate-700 px-1.5 py-1 text-center">Evaluasi</th>
+                </tr>
+              </thead>
+              <tbody>
+                {baselineComparison.rows.map((row) => (
+                  <tr key={row.id}>
+                    <td className="border border-slate-300 px-1.5 py-1 font-semibold">{row.parameter}</td>
+                    <td className="border border-slate-300 px-1.5 py-1 text-slate-600">{row.standardRef}</td>
+                    <td className="border border-slate-300 px-1.5 py-1 font-mono">{row.baselineLabel}</td>
+                    <td className="border border-slate-300 px-1.5 py-1 font-mono font-semibold text-emerald-900">{row.bghLabel}</td>
+                    <td className="border border-slate-300 px-1.5 py-1">{row.deltaLabel}</td>
+                    <td className="border border-slate-300 px-1.5 py-1 text-center font-bold">
+                      {row.status === "LEBIH_HEMAT"
+                        ? "LEBIH HEMAT"
+                        : row.status === "SESUAI_BASELINE"
+                        ? "SESUAI"
+                        : row.status === "BOROS"
+                        ? "OPTIMASI"
+                        : "BELUM ISI"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </>
+        )}
 
         {/* Tabel Detail 31 Item */}
         <h2 className="text-xs font-bold uppercase tracking-wider text-emerald-900 mb-1.5">

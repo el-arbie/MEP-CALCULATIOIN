@@ -91,6 +91,7 @@ export interface BghMepSyncSnapshot {
   mainElectricalKva: number;
   ottvWm2?: number;
   wwrPercent?: number;
+  rttvWm2?: number;
   rainCatchmentM2?: number;
   rainRetentionM3?: number;
   rainDurationHr?: number;
@@ -99,9 +100,17 @@ export interface BghMepSyncSnapshot {
   acTempC?: number;
   hasFreshAirSupply?: boolean;
   lightingPass?: boolean;
+  lightingLpdWm2?: number;
+  lightingMaxLpdWm2?: number;
+  lightingTotalKw?: number;
+  hvacCompressorKw?: number;
+  hvacTotalTr?: number;
   hasElevatorAnalysis?: boolean;
   elevatorVvvf?: boolean;
   pdamActive?: boolean;
+  waterDemandM3Day?: number;
+  waterPrimaryM3Day?: number;
+  waterSavingsPct?: number;
   hasBioStp?: boolean;
 }
 
@@ -1502,3 +1511,544 @@ export function exportBghToExcel(state: BghState, assessment: BghAssessmentResul
     `Audit-BGH-MEP-${state.project.projectName.toLowerCase().replace(/[^a-z0-9]+/g, "-")}.xlsx`
   );
 }
+
+// ---------------------------------------------------------------------------
+// PERBANDINGAN BASELINE SNI / KONVENSIONAL VS HASIL DESAIN BGH
+// ---------------------------------------------------------------------------
+
+export type BghBaselineRowStatus = "LEBIH_HEMAT" | "SESUAI_BASELINE" | "BOROS" | "BELUM_TERISI";
+
+export interface BghBaselineComparisonRow {
+  id: string;
+  parameter: string;
+  shortName: string;
+  category: string;
+  standardRef: string;
+  baselineValueNum: number | null;
+  bghValueNum: number | null;
+  unit: string;
+  baselineLabel: string;
+  bghLabel: string;
+  deltaLabel: string;
+  /** Indeks beban/konsumsi relatif terhadap Baseline = 100% (< 100% = lebih hemat/efisien) */
+  baselineIndexPct: number;
+  bghIndexPct: number | null;
+  higherIsBetter: boolean;
+  status: BghBaselineRowStatus;
+  note: string;
+}
+
+export interface BghBaselineChartDatum {
+  name: string;
+  Baseline: number;
+  "Desain BGH": number;
+  unit: string;
+  baselineDisplay: string;
+  bghDisplay: string;
+}
+
+export interface BghBaselineComparisonResult {
+  rows: BghBaselineComparisonRow[];
+  chartData: BghBaselineChartDatum[];
+  summary: {
+    betterThanBaselineCount: number;
+    compliantOrBetterCount: number;
+    evaluatedCount: number;
+    energySavingsPct: number | null;
+    baselineIkeKwhM2Yr: number;
+    bghIkeKwhM2Yr: number | null;
+    pltsContributionKwhM2Yr: number;
+    waterSavingsPct: number | null;
+    complianceGapPct: number;
+    overallVerdict: "UNGGUL_BGH" | "MEMENUHI_BASELINE" | "PERLU_PENINGKATAN";
+    overallVerdictLabel: string;
+  };
+}
+
+function round1(val: number): number {
+  return Math.round(val * 10) / 10;
+}
+
+export function buildBghBaselineComparison(
+  state: BghState,
+  assessment: BghAssessmentResult,
+  snapshot?: BghMepSyncSnapshot
+): BghBaselineComparisonResult {
+  const { project, items } = state;
+  const rows: BghBaselineComparisonRow[] = [];
+
+  // 1. OTTV Selubung (SNI 6389:2020)
+  const ottvBaseline = 35.0;
+  const ottvActual = items.a03_ottvRttvWm2 ?? snapshot?.ottvWm2 ?? null;
+  let ottvStatus: BghBaselineRowStatus = "BELUM_TERISI";
+  let ottvDelta = "Belum diinput";
+  let ottvIdx: number | null = null;
+  if (ottvActual !== null && Number.isFinite(ottvActual)) {
+    ottvIdx = round1(Math.max(0, (ottvActual / ottvBaseline) * 100));
+    const diff = ottvActual - ottvBaseline;
+    const pct = round1(Math.abs(diff / ottvBaseline) * 100);
+    if (ottvActual < ottvBaseline * 0.99) {
+      ottvStatus = "LEBIH_HEMAT";
+      ottvDelta = `-${formatNum(Math.abs(diff), 2)} W/m² (${pct}% lebih rendah)`;
+    } else if (ottvActual <= ottvBaseline) {
+      ottvStatus = "SESUAI_BASELINE";
+      ottvDelta = "Tepat di ambang batas SNI";
+    } else {
+      ottvStatus = "BOROS";
+      ottvDelta = `+${formatNum(diff, 2)} W/m² (+${pct}% di atas batas)`;
+    }
+  }
+  rows.push({
+    id: "ottv",
+    parameter: "Selubung OTTV",
+    shortName: "OTTV",
+    category: "Selubung",
+    standardRef: "SNI 6389:2020 (BGH-A03)",
+    baselineValueNum: ottvBaseline,
+    bghValueNum: ottvActual,
+    unit: "W/m²",
+    baselineLabel: "≤ 35,00 W/m²",
+    bghLabel: ottvActual !== null ? `${formatNum(ottvActual, 2)} W/m²` : "-",
+    deltaLabel: ottvDelta,
+    baselineIndexPct: 100,
+    bghIndexPct: ottvIdx,
+    higherIsBetter: false,
+    status: ottvStatus,
+    note:
+      snapshot?.rttvWm2 !== undefined
+        ? `Termasuk kontrol RTTV atap terukur: ${formatNum(snapshot.rttvWm2, 2)} W/m²`
+        : "Batas maksimum beban termal selubung bangunan BGH adalah 35 W/m².",
+  });
+
+  // 2. Window to Wall Ratio (WWR)
+  const wwrBaselineConv = 40.0; // Benchmark fasad kaca konvensional
+  const wwrActual = items.a04_wwrPercent ?? snapshot?.wwrPercent ?? null;
+  let wwrStatus: BghBaselineRowStatus = "BELUM_TERISI";
+  let wwrDelta = "Belum diinput";
+  let wwrIdx: number | null = null;
+  if (wwrActual !== null && Number.isFinite(wwrActual)) {
+    wwrIdx = round1(Math.max(0, (wwrActual / wwrBaselineConv) * 100));
+    const diff = wwrActual - wwrBaselineConv;
+    if (wwrActual < 30) {
+      wwrStatus = "LEBIH_HEMAT";
+      wwrDelta = `${formatNum(Math.abs(30 - wwrActual), 1)}% di bawah batas BGH (<30%)`;
+    } else if (wwrActual <= wwrBaselineConv) {
+      wwrStatus = "BOROS";
+      wwrDelta = `+${formatNum(wwrActual - 30, 1)}% melewati batas BGH (<30%)`;
+    } else {
+      wwrStatus = "BOROS";
+      wwrDelta = `+${formatNum(diff, 1)}% lebih tinggi dari konvensional 40%`;
+    }
+  }
+  rows.push({
+    id: "wwr",
+    parameter: "Rasio Kaca (WWR)",
+    shortName: "WWR",
+    category: "Selubung",
+    standardRef: "Permen PUPR 21/2021 (BGH-A04)",
+    baselineValueNum: wwrBaselineConv,
+    bghValueNum: wwrActual,
+    unit: "%",
+    baselineLabel: "40,0% (Konvensional) / Batas <30%",
+    bghLabel: wwrActual !== null ? `${formatNum(wwrActual, 1)}%` : "-",
+    deltaLabel: wwrDelta,
+    baselineIndexPct: 100,
+    bghIndexPct: wwrIdx,
+    higherIsBetter: false,
+    status: wwrStatus,
+    note: "Pengurangan bukaan kaca (<30%) menekan radiasi matahari masuk dan menurunkan beban pendinginan AC.",
+  });
+
+  // 3. Daya Pencahayaan Spesifik (LPD)
+  const lpdBaseline = snapshot?.lightingMaxLpdWm2 ?? 10.0;
+  const lpdActual = snapshot?.lightingLpdWm2 ?? null;
+  let lpdStatus: BghBaselineRowStatus = "BELUM_TERISI";
+  let lpdDelta = "Belum disinkronkan dari L-04/L-05";
+  let lpdIdx: number | null = null;
+  if (lpdActual !== null && Number.isFinite(lpdActual) && lpdBaseline > 0) {
+    lpdIdx = round1(Math.max(0, (lpdActual / lpdBaseline) * 100));
+    const diff = lpdActual - lpdBaseline;
+    const pct = round1(Math.abs(diff / lpdBaseline) * 100);
+    if (lpdActual <= lpdBaseline * 0.9) {
+      lpdStatus = "LEBIH_HEMAT";
+      lpdDelta = `Hemat ${pct}% (-${formatNum(Math.abs(diff), 2)} W/m²)`;
+    } else if (lpdActual <= lpdBaseline) {
+      lpdStatus = "SESUAI_BASELINE";
+      lpdDelta = `Sesuai SNI (-${formatNum(Math.abs(diff), 2)} W/m²)`;
+    } else {
+      lpdStatus = "BOROS";
+      lpdDelta = `Lebih boros +${pct}% (+${formatNum(diff, 2)} W/m²)`;
+    }
+  } else if (items.a08_lightingLpdChecked === true) {
+    lpdStatus = "SESUAI_BASELINE";
+    lpdDelta = "Terverifikasi memenuhi batas SNI (Manual)";
+    lpdIdx = 85;
+  }
+  rows.push({
+    id: "lighting_lpd",
+    parameter: "Daya Lampu (LPD)",
+    shortName: "LPD Lampu",
+    category: "Tata Cahaya",
+    standardRef: "SNI 6197:2020 (BGH-A08)",
+    baselineValueNum: lpdBaseline,
+    bghValueNum: lpdActual,
+    unit: "W/m²",
+    baselineLabel: `Maks. ${formatNum(lpdBaseline, 2)} W/m²`,
+    bghLabel:
+      lpdActual !== null
+        ? `${formatNum(lpdActual, 2)} W/m²`
+        : items.a08_lightingLpdChecked
+          ? "Lolos SNI (Manual)"
+          : "-",
+    deltaLabel: lpdDelta,
+    baselineIndexPct: 100,
+    bghIndexPct: lpdIdx,
+    higherIsBetter: false,
+    status: lpdStatus,
+    note:
+      snapshot?.lightingTotalKw !== undefined
+        ? `Total beban lampu terpasang: ${formatNum(snapshot.lightingTotalKw, 2)} kW.`
+        : "Daya pencahayaan spesifik LED + zonasi/sensor menurunkan beban listrik & kalor lampu.",
+  });
+
+  // 4. Temperatur Desain AC & RH
+  const tempBaselineConv = 22.0;
+  const tempActual = items.a06_acTempC ?? snapshot?.acTempC ?? null;
+  const rhActual = items.a06_acRhPercent;
+  let tempStatus: BghBaselineRowStatus = "BELUM_TERISI";
+  let tempDelta = "Belum diinput";
+  let tempLoadIdx: number | null = null;
+  if (tempActual !== null && Number.isFinite(tempActual)) {
+    const tempInRange = tempActual >= 24 && tempActual <= 26;
+    const rhOk = rhActual === null || (rhActual >= 50 && rhActual <= 70);
+    // Estimasi aturan praktis HVAC: +1°C setpoint menghemat ~6% energi kompresor
+    const estimatedLoadPct = Math.max(55, round1(100 - (tempActual - tempBaselineConv) * 6));
+    tempLoadIdx = estimatedLoadPct;
+    const estSave = round1((tempActual - tempBaselineConv) * 6);
+    if (tempInRange && rhOk) {
+      tempStatus = "LEBIH_HEMAT";
+      tempDelta = `+${formatNum(tempActual - tempBaselineConv, 1)}°C (Est. hemat beban AC ~${estSave}%)`;
+    } else if (tempActual > tempBaselineConv && tempActual < 24) {
+      tempStatus = "BOROS";
+      tempDelta = `Masih di bawah rentang BGH 24–26°C`;
+    } else if (tempInRange && !rhOk) {
+      tempStatus = "BOROS";
+      tempDelta = `Suhu ok, RH ${formatNum(rhActual ?? 0, 0)}% di luar 50–70%`;
+    } else {
+      tempStatus = "BOROS";
+      tempDelta = `Di luar rentang BGH 24–26°C`;
+    }
+  }
+  rows.push({
+    id: "ac_temp",
+    parameter: "Setpoint Suhu AC",
+    shortName: "Suhu AC",
+    category: "Tata Udara",
+    standardRef: "SNI 6390:2020 (BGH-A06)",
+    baselineValueNum: tempBaselineConv,
+    bghValueNum: tempActual,
+    unit: "°C",
+    baselineLabel: "22,0°C / 50% RH (Konvensional)",
+    bghLabel:
+      tempActual !== null
+        ? `${formatNum(tempActual, 1)}°C${rhActual !== null ? ` / ${formatNum(rhActual, 0)}% RH` : ""}`
+        : "-",
+    deltaLabel: tempDelta,
+    baselineIndexPct: 100,
+    bghIndexPct: tempLoadIdx,
+    higherIsBetter: true,
+    status: tempStatus,
+    note: "Desain BGH 25°C ± 1°C & RH 60% ± 10% mencegah over-cooling (~6% hemat per °C kenaikan).",
+  });
+
+  // 5. Efisiensi Mesin AC (COP vs SNI 6390:2020)
+  const acStd = AC_EFFICIENCY_STANDARDS[items.a07_acType];
+  const copBaseline = acStd.minCop;
+  const copActual = items.a07_acCop;
+  let copStatus: BghBaselineRowStatus = "BELUM_TERISI";
+  let copDelta = "Isi nilai COP unit AC";
+  let copLoadIdx: number | null = null;
+  if (copActual !== null && Number.isFinite(copActual) && copActual > 0) {
+    copLoadIdx = round1(Math.max(40, (copBaseline / copActual) * 100));
+    const diffPct = round1(((copActual - copBaseline) / copBaseline) * 100);
+    if (copActual >= copBaseline * 1.05) {
+      copStatus = "LEBIH_HEMAT";
+      copDelta = `+${formatNum(copActual - copBaseline, 2)} COP (${diffPct}% lebih efisien)`;
+    } else if (copActual >= copBaseline) {
+      copStatus = "SESUAI_BASELINE";
+      copDelta = `Memenuhi min. SNI (+${diffPct}%)`;
+    } else {
+      copStatus = "BOROS";
+      copDelta = `${formatNum(copActual - copBaseline, 2)} COP (${diffPct}% di bawah SNI)`;
+    }
+  } else if (items.a07_acEfficiencyChecked) {
+    copStatus = "SESUAI_BASELINE";
+    copDelta = "Sesuai SNI 6390:2020 (Checkbox)";
+    copLoadIdx = 92;
+  }
+  rows.push({
+    id: "ac_cop",
+    parameter: `Efisiensi Mesin AC (${acStd.label.split(" ")[0]})`,
+    shortName: "Efisiensi AC",
+    category: "Tata Udara",
+    standardRef: "SNI 6390:2020 (BGH-A07)",
+    baselineValueNum: copBaseline,
+    bghValueNum: copActual,
+    unit: "COP",
+    baselineLabel: `Min. ${formatNum(copBaseline, 2)} COP`,
+    bghLabel:
+      copActual !== null
+        ? `${formatNum(copActual, 2)} COP (${formatNum(3.517 / Math.max(copActual, 0.1), 2)} kW/TR)`
+        : items.a07_acEfficiencyChecked
+          ? "Lolos SNI"
+          : "-",
+    deltaLabel: copDelta,
+    baselineIndexPct: 100,
+    bghIndexPct: copLoadIdx,
+    higherIsBetter: true,
+    status: copStatus,
+    note: acStd.sniNote,
+  });
+
+  // 6. Penghematan Energi Listrik & PLTS
+  const baselineIke = 240; // Referensi IKE gedung komersial AC konvensional (kWh/m²/tahun)
+  const elecSavingsInput = items.a15_energySavingsPercent;
+  const solarKwp = items.b17_renewableChecked && items.b17_solarKwp ? items.b17_solarKwp : 0;
+  const floorArea = Math.max(1, project.totalFloorAreaM2 || 1);
+  // Estimasi produksi spesifik PLTS di Indonesia: ~1.350 kWh/kWp/tahun
+  const pltsKwhYr = solarKwp * 1350;
+  const pltsContributionKwhM2Yr = round1(pltsKwhYr / floorArea);
+  const pltsOffsetPct = round1(Math.min(40, (pltsContributionKwhM2Yr / baselineIke) * 100));
+
+  let netEnergySavingsPct: number | null = null;
+  let bghIke: number | null = null;
+  let energyStatus: BghBaselineRowStatus = "BELUM_TERISI";
+  let energyDelta = "Isi % penghematan energi BGH-A15";
+  let energyIdx: number | null = null;
+
+  if (elecSavingsInput !== null && Number.isFinite(elecSavingsInput)) {
+    netEnergySavingsPct = round1(Math.min(80, elecSavingsInput + pltsOffsetPct));
+    bghIke = round1(Math.max(20, baselineIke * (1 - netEnergySavingsPct / 100)));
+    energyIdx = round1(Math.max(20, 100 - netEnergySavingsPct));
+    if (netEnergySavingsPct >= 10) {
+      energyStatus = "LEBIH_HEMAT";
+      energyDelta = `Hemat ${netEnergySavingsPct}%${pltsOffsetPct > 0 ? ` (Efisiensi ${elecSavingsInput}% + PLTS ~${pltsOffsetPct}%)` : ""} · ${Math.min(5, Math.floor(elecSavingsInput / 2))}/5 poin`;
+    } else if (netEnergySavingsPct > 0) {
+      energyStatus = "SESUAI_BASELINE";
+      energyDelta = `Hemat ${netEnergySavingsPct}% (target optimal BGH ≥ 10%)`;
+    } else {
+      energyStatus = "BOROS";
+      energyDelta = "Belum ada penghematan terhadap baseline";
+    }
+  } else if (pltsOffsetPct > 0) {
+    netEnergySavingsPct = pltsOffsetPct;
+    bghIke = round1(baselineIke * (1 - pltsOffsetPct / 100));
+    energyIdx = round1(100 - pltsOffsetPct);
+    energyStatus = "LEBIH_HEMAT";
+    energyDelta = `Kontribusi PLTS ${formatNum(solarKwp, 1)} kWp (~${pltsOffsetPct}% IKE)`;
+  }
+
+  rows.push({
+    id: "energy_ike",
+    parameter: "Konsumsi Energi Listrik (IKE)",
+    shortName: "Energi Listrik",
+    category: "Energi & EBT",
+    standardRef: "SNI 6196/6390 & BGH-A15/B17",
+    baselineValueNum: 100,
+    bghValueNum: energyIdx,
+    unit: "%",
+    baselineLabel: `100% (~${baselineIke} kWh/m²/thn)`,
+    bghLabel:
+      energyIdx !== null && bghIke !== null
+        ? `${energyIdx}% (~${bghIke} kWh/m²/thn)`
+        : "-",
+    deltaLabel: energyDelta,
+    baselineIndexPct: 100,
+    bghIndexPct: energyIdx,
+    higherIsBetter: false,
+    status: energyStatus,
+    note:
+      solarKwp > 0
+        ? `Termasuk estimasi PLTS ${formatNum(solarKwp, 1)} kWp (~1.350 kWh/kWp/thn = ${pltsContributionKwhM2Yr} kWh/m²/thn).`
+        : "Setiap penghematan listrik 2% terhadap baseline menghasilkan 1 poin bonus BGH (maks. 5 poin).",
+  });
+
+  // 7. Konservasi Air Primer (Neraca Air) & Water Fixture
+  const waterSav = snapshot?.waterSavingsPct;
+  const waterDem = snapshot?.waterDemandM3Day;
+  const waterPrim = snapshot?.waterPrimaryM3Day;
+  let waterStatus: BghBaselineRowStatus = "BELUM_TERISI";
+  let waterDelta = "Aktifkan Neraca Air (L-18) untuk angka presisi";
+  let waterIdx: number | null = null;
+
+  if (waterSav !== undefined && Number.isFinite(waterSav)) {
+    waterIdx = round1(Math.max(0, 100 - waterSav));
+    if (waterSav >= 20) {
+      waterStatus = "LEBIH_HEMAT";
+      waterDelta = `Hemat ${formatNum(waterSav, 1)}% pasokan air primer (Target BGH ≥ 20%)`;
+    } else if (waterSav > 0) {
+      waterStatus = "SESUAI_BASELINE";
+      waterDelta = `Hemat ${formatNum(waterSav, 1)}% (tingkatkan daur ulang ke ≥ 20%)`;
+    } else {
+      waterStatus = "BOROS";
+      waterDelta = "0% daur ulang air / pemanenan air hujan";
+    }
+  } else {
+    // Fallback perkiraan status dari item BGH-C19/C20/C21/C23 jika Neraca Air belum dibuka
+    const activeSources = [
+      items.c19_rainwaterHarvestChecked,
+      items.c20_greyWaterChecked,
+      items.c21_blackWaterChecked,
+    ].filter(Boolean).length;
+    if (activeSources > 0) {
+      const estSav = activeSources * 12;
+      waterIdx = 100 - estSav;
+      waterStatus = estSav >= 20 ? "LEBIH_HEMAT" : "SESUAI_BASELINE";
+      waterDelta = `${activeSources} sumber air alternatif aktif (estimasi ~${estSav}% hemat)`;
+    }
+  }
+
+  rows.push({
+    id: "water_balance",
+    parameter: "Kebutuhan Air Primer (PDAM)",
+    shortName: "Air Primer",
+    category: "Konservasi Air",
+    standardRef: "SNI 8153:2015 & BGH-C19..C23",
+    baselineValueNum: waterDem ?? 100,
+    bghValueNum: waterPrim ?? waterIdx,
+    unit: waterDem !== undefined ? "m³/hari" : "%",
+    baselineLabel: waterDem !== undefined ? `${formatNum(waterDem, 2)} m³/hr (100% PDAM)` : "100% Air Primer",
+    bghLabel:
+      waterPrim !== undefined
+        ? `${formatNum(waterPrim, 2)} m³/hr (${formatNum(waterIdx ?? 100, 1)}%)`
+        : waterIdx !== null
+          ? `${waterIdx}% (Estimasi BGH)`
+          : "-",
+    deltaLabel: waterDelta,
+    baselineIndexPct: 100,
+    bghIndexPct: waterIdx,
+    higherIsBetter: false,
+    status: waterStatus,
+    note: "Pemanenan air hujan + daur ulang grey/black water memangkas ketergantungan air bersih primer.",
+  });
+
+  // 8. Water Fixture Hemat Air (BGH-C24) & Kepatuhan BGH Keseluruhan
+  const totFix = items.c24_totalFixtures;
+  const effFix = items.c24_efficientFixtures;
+  let fixPct: number | null = null;
+  let fixStatus: BghBaselineRowStatus = "BELUM_TERISI";
+  let fixDelta = "Isi jumlah fixture pada BGH-C24";
+  let fixIdx: number | null = null;
+  if (totFix !== null && effFix !== null && totFix > 0) {
+    fixPct = round1((effFix / totFix) * 100);
+    // Indeks pemakaian air saniter estimasi: fixture hemat menghemat ~30% per unit
+    fixIdx = round1(100 - Math.min(35, fixPct * 0.3));
+    if (fixPct >= 25) {
+      fixStatus = "LEBIH_HEMAT";
+      fixDelta = `${fixPct}% hemat air (+${round1(fixPct - 25)}% di atas syarat min. 25%)`;
+    } else {
+      fixStatus = "BOROS";
+      fixDelta = `${fixPct}% (kurang ${round1(25 - fixPct)}% dari syarat min. 25%)`;
+    }
+  }
+  rows.push({
+    id: "water_fixture",
+    parameter: "Rasio Saniter Hemat Air",
+    shortName: "Saniter Hemat",
+    category: "Konservasi Air",
+    standardRef: "Permen PUPR 21/2021 (BGH-C24)",
+    baselineValueNum: 25,
+    bghValueNum: fixPct,
+    unit: "%",
+    baselineLabel: "Min. 25,0% unit hemat air",
+    bghLabel: fixPct !== null ? `${formatNum(fixPct, 1)}% (${effFix}/${totFix} unit)` : "-",
+    deltaLabel: fixDelta,
+    baselineIndexPct: 100,
+    bghIndexPct: fixIdx,
+    higherIsBetter: true,
+    status: fixStatus,
+    note: "Penggunaan keran aerator, dual-flush toilet, dan urinal hemat air minimal 25% total fixture.",
+  });
+
+  // 9. Kepatuhan Wajib BGH MEP vs Ambang 80%
+  const complianceGap = round1(assessment.mandatoryCompliancePct - 80);
+  const compStatus: BghBaselineRowStatus =
+    assessment.mandatoryCompliancePct >= 90
+      ? "LEBIH_HEMAT"
+      : assessment.mandatoryCompliancePct >= 80
+        ? "SESUAI_BASELINE"
+        : "BOROS";
+  rows.push({
+    id: "bgh_score",
+    parameter: "Skor Kepatuhan Wajib BGH",
+    shortName: "Skor BGH",
+    category: "Audit BGH",
+    standardRef: "Permen PUPR No. 21/2021",
+    baselineValueNum: 80,
+    bghValueNum: assessment.mandatoryCompliancePct,
+    unit: "%",
+    baselineLabel: "Min. 80,0% kriteria wajib",
+    bghLabel: `${formatNum(assessment.mandatoryCompliancePct, 1)}% (+${assessment.totalBonusPoints}/7 poin)`,
+    deltaLabel:
+      complianceGap >= 0
+        ? `+${complianceGap}% di atas ambang minimal 80%`
+        : `${complianceGap}% di bawah ambang minimal 80%`,
+    baselineIndexPct: 100,
+    bghIndexPct: round1((assessment.mandatoryCompliancePct / 80) * 100),
+    higherIsBetter: true,
+    status: compStatus,
+    note: `${assessment.mandatoryPassed} dari ${assessment.mandatoryTotal} kriteria wajib terpenuhi; bonus ${assessment.totalBonusPoints} poin.`,
+  });
+
+  // Data grafik (fokus metrik konsumsi/beban relatif Baseline = 100%, lebih kecil = lebih hemat)
+  const chartMetricIds = new Set(["ottv", "wwr", "lighting_lpd", "ac_temp", "ac_cop", "energy_ike", "water_balance"]);
+  const chartData: BghBaselineChartDatum[] = rows
+    .filter((r) => chartMetricIds.has(r.id) && r.bghIndexPct !== null)
+    .map((r) => ({
+      name: r.shortName,
+      Baseline: r.baselineIndexPct,
+      "Desain BGH": r.bghIndexPct ?? r.baselineIndexPct,
+      unit: r.unit,
+      baselineDisplay: r.baselineLabel,
+      bghDisplay: r.bghLabel,
+    }));
+
+  const evaluatedRows = rows.filter((r) => r.status !== "BELUM_TERISI");
+  const betterCount = evaluatedRows.filter((r) => r.status === "LEBIH_HEMAT").length;
+  const compliantOrBetterCount = evaluatedRows.filter(
+    (r) => r.status === "LEBIH_HEMAT" || r.status === "SESUAI_BASELINE"
+  ).length;
+
+  const overallVerdict: "UNGGUL_BGH" | "MEMENUHI_BASELINE" | "PERLU_PENINGKATAN" =
+    assessment.eligibilityStatus === "MEMENUHI" && betterCount >= Math.ceil(evaluatedRows.length * 0.6)
+      ? "UNGGUL_BGH"
+      : assessment.eligibilityStatus === "MEMENUHI"
+        ? "MEMENUHI_BASELINE"
+        : "PERLU_PENINGKATAN";
+
+  const overallVerdictLabel =
+    overallVerdict === "UNGGUL_BGH"
+      ? "UNGGUL — Desain BGH Melampaui Baseline SNI"
+      : overallVerdict === "MEMENUHI_BASELINE"
+        ? "MEMENUHI — Sesuai Baseline SNI & BGH"
+        : "PERLU PENINGKATAN — Ada Parameter di Bawah Baseline";
+
+  return {
+    rows,
+    chartData,
+    summary: {
+      betterThanBaselineCount: betterCount,
+      compliantOrBetterCount,
+      evaluatedCount: evaluatedRows.length,
+      energySavingsPct: netEnergySavingsPct,
+      baselineIkeKwhM2Yr: baselineIke,
+      bghIkeKwhM2Yr: bghIke,
+      pltsContributionKwhM2Yr,
+      waterSavingsPct: waterSav !== undefined ? round1(waterSav) : null,
+      complianceGapPct: complianceGap,
+      overallVerdict,
+      overallVerdictLabel,
+    },
+  };
+}
+
