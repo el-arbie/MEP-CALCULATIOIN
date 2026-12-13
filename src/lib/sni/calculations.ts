@@ -15,6 +15,7 @@ import {
   STANDARD_PIPE_DIAMETERS_MM,
   STANDARD_TRAFO_KVA,
 } from "./presets";
+import { computeReflectanceAdjustedCu, simulatePhotometricGrid } from "./photometricGrid";
 import type {
   BuildingTypologyId,
   DrainageInput,
@@ -42,6 +43,7 @@ import type {
   OttvResult,
   PumpInput,
   PumpResult,
+  RoomReflectanceConfig,
   SanitationInput,
   SanitationResult,
   WaterSupplyInput,
@@ -60,22 +62,12 @@ function pickStandardAtLeast(value: number, standards: number[]): number {
 // ============================================================
 // 1. ELEKTRIKAL: PENCAHAYAAN & LPD (SNI 6197:2020 & PUIL 2020)
 // ============================================================
-function computeDynamicCuFromRoomIndex(roomIndexK: number, baseCu = 0.6): number {
-  // Kurva Coefficient of Utilization (CU) berdasarkan Room Index k (SNI 03-6575-2001 / Philips Handbook, ref. 70/50/20%)
-  let curveCu: number;
-  if (roomIndexK <= 0.5) {
-    curveCu = 0.4;
-  } else if (roomIndexK <= 1.0) {
-    curveCu = 0.4 + ((roomIndexK - 0.5) / 0.5) * 0.13;
-  } else if (roomIndexK <= 2.0) {
-    curveCu = 0.53 + ((roomIndexK - 1.0) / 1.0) * 0.12;
-  } else if (roomIndexK <= 3.5) {
-    curveCu = 0.65 + ((roomIndexK - 2.0) / 1.5) * 0.07;
-  } else {
-    curveCu = 0.72;
-  }
-  const adjusted = curveCu * (baseCu / 0.6);
-  return Number(Math.min(0.74, Math.max(0.38, adjusted)).toFixed(2));
+function computeDynamicCuFromRoomIndex(
+  roomIndexK: number,
+  baseCu = 0.6,
+  reflectances?: RoomReflectanceConfig
+): number {
+  return computeReflectanceAdjustedCu(roomIndexK, baseCu, reflectances);
 }
 
 function shortLampLabel(label: string, watt: number): string {
@@ -97,6 +89,7 @@ function selectOptimalLampByRoomSni(params: {
   roomFunctionId: string;
   llf: number;
   quantity: number;
+  reflectances?: RoomReflectanceConfig;
 }) {
   const areaM2 = params.lengthM * params.widthM;
   const mountingHeightM = Math.max(0.5, params.ceilingHeightM - params.workPlaneHeightM);
@@ -134,7 +127,7 @@ function selectOptimalLampByRoomSni(params: {
   } | null = null;
 
   for (const spec of candidateSpecs) {
-    const cuUsed = computeDynamicCuFromRoomIndex(roomIndexK, spec.defaultCu);
+    const cuUsed = computeDynamicCuFromRoomIndex(roomIndexK, spec.defaultCu, params.reflectances);
     const calc = computeSingleZoneLumen({
       lengthM: params.lengthM,
       widthM: params.widthM,
@@ -198,6 +191,7 @@ function computeSingleZoneLumen(params: {
   cu: number;
   llf: number;
   quantity: number;
+  reflectances?: RoomReflectanceConfig;
 }) {
   const areaM2 = params.lengthM * params.widthM;
   const mountingHeightM = Math.max(0.5, params.ceilingHeightM - params.workPlaneHeightM);
@@ -257,6 +251,7 @@ export function calculateLighting(input: LightingInput): LightingResult {
           roomFunctionId: room.roomFunctionId,
           llf: input.llf,
           quantity: room.quantity,
+          reflectances: input.reflectances,
         });
         return {
           id: room.id,
@@ -362,7 +357,47 @@ export function calculateLighting(input: LightingInput): LightingResult {
     ).sort((a, b) => a - b);
     const selectedLampSummary = autoMode
       ? `Auto SNI (${distinctWatts.map((w) => `${w}W`).join(", ")})`
+      : input.photometric
+      ? `${input.photometric.format}: ${input.photometric.luminaireName} (${input.wattPerLamp}W)`
       : `Manual ${input.wattPerLamp}W (${formatInt(input.lumensPerLamp)} lm)`;
+
+    // Simulasi fotometrik point-by-point pada ruangan representatif (ruang kerja terbesar)
+    const sampleRoomIdx = roomResults.reduce(
+      (bestIdx, r, idx) => (r.areaM2 > roomResults[bestIdx].areaM2 ? idx : bestIdx),
+      0
+    );
+    const repRoom = roomResults[sampleRoomIdx];
+    const repSrc = importedRooms[sampleRoomIdx];
+    const repLen =
+      repSrc?.lengthM && repSrc.lengthM > 0 ? repSrc.lengthM : Math.sqrt(repRoom.areaM2 * 1.25);
+    const repWid =
+      repSrc?.widthM && repSrc.widthM > 0 ? repSrc.widthM : repRoom.areaM2 / Math.max(0.5, repLen);
+    const repSim = simulatePhotometricGrid({
+      lengthM: repLen,
+      widthM: repWid,
+      ceilingHeightM: repRoom.ceilingHeightM,
+      workPlaneHeightM: input.workPlaneHeightM,
+      lampCount: repRoom.lampCountPerRoom,
+      lumensPerLamp: repRoom.lumensPerLamp ?? input.lumensPerLamp,
+      wattPerLamp: repRoom.wattPerLamp ?? input.wattPerLamp,
+      llf: input.llf,
+      reflectances: input.reflectances,
+      photometric: !autoMode ? input.photometric : undefined,
+      lampLabel: repRoom.lampLabel,
+    });
+    const photometricSummary = {
+      sourceLabel: `${repSim.sourceLabel} (Sampel: ${repRoom.roomName})`,
+      gridCols: repSim.gridCols,
+      gridRows: repSim.gridRows,
+      spacingXM: repSim.spacingXM,
+      spacingYM: repSim.spacingYM,
+      shrRatio: repSim.shrRatio,
+      eAvgLux: repSim.eAvgLux,
+      eMinLux: repSim.eMinLux,
+      eMaxLux: repSim.eMaxLux,
+      uniformityU0: repSim.uniformityU0,
+      uniformityStatus: repSim.uniformityStatus,
+    };
 
     const steps: FormulaStep[] = [
       {
@@ -392,6 +427,13 @@ export function calculateLighting(input: LightingInput): LightingResult {
         result: `${formatNum(lpdWattPerM2)} W/m² (Batas tertimbang ${formatNum(maxLpdLimit)} W/m² → ${sniStatus}${warningRooms > 0 ? `, ${warningRooms} ruang WARNING` : ""})`,
         reference: "SNI 6197:2020 Tabel 1 LPD Maksimum & DIN 18599",
       },
+      {
+        label: "Simulasi Fotometrik Point-by-Point & Kemerataan (Uniformity U0)",
+        formula: "E(x,y) = Σ[ I(γ,C)·cos(γ) / d² ]·LLF + E_pantulan ; U0 = Emin / Eavg ≥ 0.60",
+        substitution: `Sampel "${repRoom.roomName}" grid ${repSim.gridCols}×${repSim.gridRows} (${repSim.spacingXM}m × ${repSim.spacingYM}m, SHR=${repSim.shrRatio})`,
+        result: `Eavg=${repSim.eAvgLux} lx | Emin=${repSim.eMinLux} lx | Emax=${repSim.eMaxLux} lx | U0=${repSim.uniformityU0} (${repSim.uniformityStatus})`,
+        reference: "SNI 03-6575-2001 Kemerataan (U0 ≥ 0.60) & Metode DIALux",
+      },
     ];
 
     return {
@@ -414,6 +456,7 @@ export function calculateLighting(input: LightingInput): LightingResult {
       totalRoomTypes: roomResults.length,
       totalImportedRoomsQty,
       selectedLampSummary,
+      photometricSummary,
       roomResults,
       steps,
     };
@@ -422,7 +465,9 @@ export function calculateLighting(input: LightingInput): LightingResult {
   let effectiveWatt = input.wattPerLamp;
   let effectiveLumens = input.lumensPerLamp;
   let effectiveCu = input.cu;
-  let selectedLampSummary = `Manual ${input.wattPerLamp}W (${formatInt(input.lumensPerLamp)} lm)`;
+  let selectedLampSummary = input.photometric
+    ? `${input.photometric.format}: ${input.photometric.luminaireName} (${input.wattPerLamp}W)`
+    : `Manual ${input.wattPerLamp}W (${formatInt(input.lumensPerLamp)} lm)`;
   let single: ReturnType<typeof computeSingleZoneLumen>;
 
   if (autoMode) {
@@ -436,6 +481,7 @@ export function calculateLighting(input: LightingInput): LightingResult {
       roomFunctionId: input.roomFunctionId,
       llf: input.llf,
       quantity: input.roomCount,
+      reflectances: input.reflectances,
     });
     effectiveWatt = autoPick.wattPerLamp;
     effectiveLumens = autoPick.lumensPerLamp;
@@ -458,11 +504,56 @@ export function calculateLighting(input: LightingInput): LightingResult {
     });
   }
 
-  const gridSuggestion = single.gridSuggestion.replace("titik)", "titik simetris)");
+  const sim = simulatePhotometricGrid({
+    lengthM: input.lengthM,
+    widthM: input.widthM,
+    ceilingHeightM: input.ceilingHeightM,
+    workPlaneHeightM: input.workPlaneHeightM,
+    lampCount: single.lampCountPerRoom,
+    lumensPerLamp: effectiveLumens,
+    wattPerLamp: effectiveWatt,
+    llf: input.llf,
+    reflectances: input.reflectances,
+    photometric: !autoMode ? input.photometric : undefined,
+    manualGridCols: input.manualGridCols,
+    manualGridRows: input.manualGridRows,
+    lampLabel: selectedLampSummary,
+  });
+
+  const effectiveLampCountPerRoom =
+    input.manualGridCols && input.manualGridRows
+      ? sim.totalLuminaires
+      : single.lampCountPerRoom;
+  const effectiveTotalLampCount = effectiveLampCountPerRoom * input.roomCount;
+  const effectivePowerPerRoomW = effectiveLampCountPerRoom * effectiveWatt;
+  const effectiveTotalBuildingW = effectivePowerPerRoomW * input.roomCount;
+  const effectiveActualLux =
+    single.areaM2 > 0
+      ? (effectiveLampCountPerRoom * effectiveLumens * effectiveCu * input.llf) / single.areaM2
+      : single.actualLux;
+  const effectiveLpd = single.areaM2 > 0 ? effectivePowerPerRoomW / single.areaM2 : single.lpdWattPerM2;
+  const effectiveSniStatus: "PASS" | "WARNING" =
+    effectiveLpd <= input.maxLpdLimit ? "PASS" : "WARNING";
+
+  const gridSuggestion = `${sim.gridCols} × ${sim.gridRows} (${sim.totalLuminaires} titik simetris, jarak ${sim.spacingXM}m × ${sim.spacingYM}m)`;
   const lpdMarginPercent =
     input.maxLpdLimit > 0
-      ? ((input.maxLpdLimit - single.lpdWattPerM2) / input.maxLpdLimit) * 100
+      ? ((input.maxLpdLimit - effectiveLpd) / input.maxLpdLimit) * 100
       : 0;
+
+  const photometricSummary = {
+    sourceLabel: sim.sourceLabel,
+    gridCols: sim.gridCols,
+    gridRows: sim.gridRows,
+    spacingXM: sim.spacingXM,
+    spacingYM: sim.spacingYM,
+    shrRatio: sim.shrRatio,
+    eAvgLux: sim.eAvgLux,
+    eMinLux: sim.eMinLux,
+    eMaxLux: sim.eMaxLux,
+    uniformityU0: sim.uniformityU0,
+    uniformityStatus: sim.uniformityStatus,
+  };
 
   const steps: FormulaStep[] = [
     {
@@ -483,15 +574,22 @@ export function calculateLighting(input: LightingInput): LightingResult {
       label: "Jumlah Titik Lampu (N)",
       formula: "N = (E × A) / (Φ × CU × LLF)",
       substitution: `N = (${input.targetLux} × ${formatNum(single.areaM2)}) / (${effectiveLumens} × ${effectiveCu} × ${input.llf}) = ${formatNum(single.rawLampCount, 2)}`,
-      result: `${single.lampCountPerRoom} unit/ruang (Total ${single.totalLampCount} unit untuk ${input.roomCount} ruang)`,
+      result: `${effectiveLampCountPerRoom} unit/ruang (Total ${effectiveTotalLampCount} unit untuk ${input.roomCount} ruang)`,
       reference: "SNI 03-6575-2001 Tabel 4.12 & Standard Handbook (DIALux)",
     },
     {
       label: "Iluminansi Aktual & Lighting Power Density (LPD)",
       formula: "LPD = (N × Wlampu) / A",
-      substitution: `LPD = (${single.lampCountPerRoom} × ${effectiveWatt} W) / ${formatNum(single.areaM2)} m²`,
-      result: `${formatNum(single.lpdWattPerM2)} W/m² (Batas Maks SNI: ${input.maxLpdLimit} W/m² → ${single.sniStatus})`,
+      substitution: `LPD = (${effectiveLampCountPerRoom} × ${effectiveWatt} W) / ${formatNum(single.areaM2)} m²`,
+      result: `${formatNum(effectiveLpd)} W/m² (Batas Maks SNI: ${input.maxLpdLimit} W/m² → ${effectiveSniStatus})`,
       reference: "SNI 6197:2020 Tabel LPD Maksimum",
+    },
+    {
+      label: "Simulasi Fotometrik Point-by-Point & Kemerataan (Uniformity U0)",
+      formula: "E(x,y) = Σ[ I(γ,C)·cos(γ) / d² ]·LLF + E_pantulan ; U0 = Emin / Eavg ≥ 0.60",
+      substitution: `Grid ${sim.gridCols}×${sim.gridRows} (jarak ${sim.spacingXM}m × ${sim.spacingYM}m, SHR=${sim.shrRatio} ${sim.shrStatus}) · ${sim.sourceLabel}`,
+      result: `Eavg=${sim.eAvgLux} lx | Emin=${sim.eMinLux} lx | Emax=${sim.eMaxLux} lx | U0=${sim.uniformityU0} (${sim.uniformityStatus})`,
+      reference: "SNI 03-6575-2001 Uniformity & Fotometrik IES/LDT",
     },
   ];
 
@@ -501,20 +599,21 @@ export function calculateLighting(input: LightingInput): LightingResult {
     mountingHeightM: single.mountingHeightM,
     roomIndexK: single.roomIndexK,
     rawLampCount: single.rawLampCount,
-    lampCountPerRoom: single.lampCountPerRoom,
-    totalLampCount: single.totalLampCount,
+    lampCountPerRoom: effectiveLampCountPerRoom,
+    totalLampCount: effectiveTotalLampCount,
     gridSuggestion,
-    totalPowerPerRoomW: single.totalPowerPerRoomW,
-    totalBuildingLightingW: single.totalPowerAllQtyW,
-    totalBuildingLightingKw: single.totalPowerAllQtyW / 1000,
-    actualLux: single.actualLux,
-    lpdWattPerM2: single.lpdWattPerM2,
+    totalPowerPerRoomW: effectivePowerPerRoomW,
+    totalBuildingLightingW: effectiveTotalBuildingW,
+    totalBuildingLightingKw: effectiveTotalBuildingW / 1000,
+    actualLux: effectiveActualLux,
+    lpdWattPerM2: effectiveLpd,
     maxLpdLimit: input.maxLpdLimit,
-    sniStatus: single.sniStatus,
+    sniStatus: effectiveSniStatus,
     lpdMarginPercent,
     totalRoomTypes: 1,
     totalImportedRoomsQty: input.roomCount,
     selectedLampSummary,
+    photometricSummary,
     roomResults: [],
     steps,
   };

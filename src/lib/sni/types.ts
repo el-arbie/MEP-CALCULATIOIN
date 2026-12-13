@@ -204,8 +204,29 @@ export interface GlobalProjectConfig {
 }
 
 // ==========================================
-// 1. PENCAHAYAAN (SNI 6197:2020)
+// 1. PENCAHAYAAN (SNI 6197:2020 & FOTOMETRIK IES/LDT)
 // ==========================================
+export interface ParsedPhotometricData {
+  format: "IES" | "LDT" | "PARAMETRIC";
+  fileName?: string;
+  manufacturer: string;
+  luminaireName: string;
+  wattPerLuminaire: number;
+  lumensPerLuminaire: number;
+  cAnglesDeg: number[];
+  gammaAnglesDeg: number[];
+  /** Matrix [cIndex][gammaIndex] in candela (cd) */
+  candelaMatrix: number[][];
+  maxCandela: number;
+  beamAngleDeg: number;
+}
+
+export interface RoomReflectanceConfig {
+  ceilingPct: number;
+  wallPct: number;
+  floorPct: number;
+}
+
 export interface LightingInput {
   roomFunctionId: string;
   roomName: string;
@@ -223,6 +244,10 @@ export interface LightingInput {
   roomCount: number;
   autoSelectLampBySni?: boolean;
   importedRooms?: ImportedLightingRoom[];
+  reflectances?: RoomReflectanceConfig;
+  photometric?: ParsedPhotometricData;
+  manualGridCols?: number;
+  manualGridRows?: number;
 }
 
 export interface LightingRoomResult {
@@ -272,6 +297,19 @@ export interface LightingResult {
   totalRoomTypes: number;
   totalImportedRoomsQty: number;
   selectedLampSummary?: string;
+  photometricSummary?: {
+    sourceLabel: string;
+    gridCols: number;
+    gridRows: number;
+    spacingXM: number;
+    spacingYM: number;
+    shrRatio: number;
+    eAvgLux: number;
+    eMinLux: number;
+    eMaxLux: number;
+    uniformityU0: number;
+    uniformityStatus: "PASS" | "WARNING";
+  };
   roomResults: LightingRoomResult[];
   steps: FormulaStep[];
 }

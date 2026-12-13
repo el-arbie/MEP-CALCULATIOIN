@@ -64,6 +64,16 @@ export const lightingSchema = z.object({
   roomCount: z.coerce.number().int().min(1).max(1000),
   autoSelectLampBySni: z.boolean().optional(),
   importedRooms: z.array(importedLightingRoomSchema).optional(),
+  reflectances: z
+    .object({
+      ceilingPct: z.coerce.number().min(5).max(95),
+      wallPct: z.coerce.number().min(5).max(95),
+      floorPct: z.coerce.number().min(5).max(95),
+    })
+    .optional(),
+  photometric: z.custom<import("./types").ParsedPhotometricData>().optional(),
+  manualGridCols: z.coerce.number().int().min(1).max(30).optional(),
+  manualGridRows: z.coerce.number().int().min(1).max(30).optional(),
 });
 
 export const electricalSchema = z.object({

@@ -1040,7 +1040,24 @@ export function createEngineeringReportDocument(payload: PdfExportPayload): Docu
     ),
 
     ...pAppendixHeader("LAMPIRAN 5 (LAK)", "PERHITUNGAN PENCAHAYAAN & AUDIT LPD PER RUANGAN (L-10)", "Metode Lumen & Pemilihan Armatur Otomatis per Luasan (SNI 6197:2020 & SNI 03-6575-2001)"),
-    ...buildStepsBlock("5.1.", "Rumus & Substitusi Tata Cahaya Gedung (L-10)", lighting.steps)
+    ...buildStepsBlock("5.1.", "Rumus & Substitusi Tata Cahaya Gedung (L-10)", lighting.steps),
+    ...(lighting.photometricSummary
+      ? [
+          buildStyledTable(
+            ["SIMULASI FOTOMETRIK (MODE DIALUX)", "TATA LETAK GRID & SHR", "ILUMINANSI (Eavg / Emin / Emax)", "UNIFORMITY U₀"],
+            [
+              [
+                lighting.photometricSummary.sourceLabel,
+                `Grid ${lighting.photometricSummary.gridCols} × ${lighting.photometricSummary.gridRows} (${lighting.photometricSummary.spacingXM}m × ${lighting.photometricSummary.spacingYM}m) | SHR = ${lighting.photometricSummary.shrRatio}`,
+                `${formatInt(lighting.photometricSummary.eAvgLux)} / ${formatInt(lighting.photometricSummary.eMinLux)} / ${formatInt(lighting.photometricSummary.eMaxLux)} Lux`,
+                `U₀ = ${formatNum(lighting.photometricSummary.uniformityU0, 2)} (${lighting.photometricSummary.uniformityStatus})`,
+              ],
+            ],
+            { colWidthsPct: [28, 30, 26, 16], alignments: [AlignmentType.LEFT, AlignmentType.LEFT, AlignmentType.RIGHT, AlignmentType.CENTER] }
+          ),
+          pSpacer(4),
+        ]
+      : [])
   );
 
   if (lighting.roomResults && lighting.roomResults.length > 0) {

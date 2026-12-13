@@ -1876,6 +1876,24 @@ export function exportEngineeringReportPdf(payload: PdfExportPayload) {
     "Metode Lumen & Pemilihan Watt Armatur Otomatis per Luasan (SNI 6197:2020 & SNI 03-6575-2001)"
   );
   y = renderSectionStepsTable(lakCtx, y, "5.1.", "Rumus & Substitusi Tata Cahaya Gedung (L-10)", lighting.steps);
+  if (lighting.photometricSummary) {
+    const ps = lighting.photometricSummary;
+    y = renderReportTable(
+      doc,
+      y,
+      ["SIMULASI FOTOMETRIK (MODE DIALUX)", "TATA LETAK GRID & SHR", "ILUMINANSI (Eavg / Emin / Emax)", "UNIFORMITY U0"],
+      [
+        [
+          ps.sourceLabel,
+          `Grid ${ps.gridCols} x ${ps.gridRows} (${ps.spacingXM}m x ${ps.spacingYM}m) | SHR = ${ps.shrRatio}`,
+          `${formatInt(ps.eAvgLux)} / ${formatInt(ps.eMinLux)} / ${formatInt(ps.eMaxLux)} Lux`,
+          `U0 = ${formatNum(ps.uniformityU0, 2)} (${ps.uniformityStatus})`,
+        ],
+      ],
+      HEADER_RULE,
+      { 3: { halign: "center", fontStyle: "bold" } }
+    );
+  }
   if (lighting.roomResults && lighting.roomResults.length > 0) {
     y = renderReportTable(
       doc,

@@ -44,6 +44,7 @@ import { formatInt, formatNum } from "@/lib/utils";
 import { FieldRow } from "./FieldRow";
 import { FormulaStepsAccordion } from "./FormulaStepsAccordion";
 import { MetricBox } from "./MetricBox";
+import { PhotometricDialuxPanel } from "./PhotometricDialuxPanel";
 
 interface Module1LightingProps {
   value: LightingInput;
@@ -590,6 +591,13 @@ export function Module1Lighting({
           </Card>
         </div>
       </div>
+
+      {/* Mode Simulasi Fotometrik Point-by-Point & Heatmap ala DIALux evo */}
+      <PhotometricDialuxPanel
+        value={value}
+        result={result}
+        onUpdateInput={(patch) => onChange({ ...value, ...patch })}
+      />
     </div>
   );
 }
