@@ -32,6 +32,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import type { BghAssessmentResult } from "@/lib/sni/bgh";
 import type {
   DrainageResult,
   ElectricalResult,
@@ -65,6 +66,7 @@ interface ExecutiveSummaryProps {
   lowCurrent?: LowCurrentResult;
   elevator?: ElevatorResult;
   ottv?: OttvResult;
+  bghAssessment?: BghAssessmentResult;
   schedule: EquipmentScheduleItem[];
   onExportPdf: () => void;
   onExportWord: () => Promise<void> | void;
@@ -86,6 +88,7 @@ export function ExecutiveSummary({
   lowCurrent,
   elevator,
   ottv,
+  bghAssessment,
   schedule,
   onExportPdf,
   onExportWord,
@@ -173,10 +176,24 @@ export function ExecutiveSummary({
       summary: `Ae ${formatNum(lightningProtection.equivalentAreaAeM2, 0)} m² · Nd ${formatNum(lightningProtection.annualStrikeFrequencyNd, 3)}/th · BC ${lightningProtection.recommendedBcCableMm2} mm²`,
       tabId: "lightning",
     },
+    {
+      no: 12,
+      code: "L-12",
+      title: "SKEDUL BEBAN LISTRIK, KHA, CAP BANK & TRAFO",
+      summary: `Demand ${formatNum(electrical.totalDemandKw, 1)} kW (${formatNum(electrical.totalApparentKva, 1)} kVA) · Trafo ${electrical.recommendedTrafoKva} kVA · Genset ${electrical.recommendedGensetKva} kVA`,
+      tabId: "electrical",
+    },
+    {
+      no: 13,
+      code: "L-13",
+      title: "PROTEKSI KEBAKARAN (APAR · HYDRANT · SPRINKLER)",
+      summary: `${fire.totalAparUnits} APAR · ${fire.totalIhbUnits} IHB · ${formatInt(fire.totalSprinklerHeads)} Sprinkler · Tangki ${formatNum(fire.totalFireReserveM3, 1)} m³`,
+      tabId: "fire",
+    },
     ...(lowCurrent
       ? [
           {
-            no: 12,
+            no: 14,
             code: "L-14",
             title: "INSTALASI ARUS LEMAH (FA · TATA SUARA · PABX · CCTV)",
             summary: `${lowCurrent.totalDetectorsWithSpare} Detektor · Amp ${lowCurrent.recommendedAmplifierW}W · ${lowCurrent.pabxSpec} · ${lowCurrent.totalCamerasWithSpare} Cam`,
@@ -187,7 +204,7 @@ export function ExecutiveSummary({
     ...(elevator
       ? [
           {
-            no: 13,
+            no: 15,
             code: "L-15",
             title: "PERHITUNGAN KEBUTUHAN LIFT (TRANSPORTASI VERTIKAL)",
             summary: `${elevator.finalUnitCount} Unit (${elevator.isManualCount ? "Manual" : "Otomatis SNI"}) · ${elevator.nominalPersonsPerCar} Org · Tunggu ${elevator.waitingIntervalSec}s · ${elevator.totalDemandKw} kW`,
@@ -198,11 +215,22 @@ export function ExecutiveSummary({
     ...(ottv
       ? [
           {
-            no: 14,
+            no: 16,
             code: "L-16",
             title: "PERHITUNGAN OTTV SELUBUNG BANGUNAN (SNI 6389:2020)",
             summary: `OTTV ${formatNum(ottv.overallOttvWm2, 2)} W/m² (Batas ≤ ${ottv.maxLimitWm2} W/m² · ${ottv.sniStatus}) · WWR ${formatNum(ottv.averageWwrPercent, 1)}% · Fasad ${formatInt(ottv.totalFacadeAreaM2)} m²`,
             tabId: "ottv",
+          },
+        ]
+      : []),
+    ...(bghAssessment
+      ? [
+          {
+            no: 17,
+            code: "L-17",
+            title: "AUDIT BANGUNAN GEDUNG HIJAU / BGH (PERMEN PUPR 21/2021)",
+            summary: `${bghAssessment.mandatoryPassed}/${bghAssessment.mandatoryTotal} Wajib (${bghAssessment.mandatoryCompliancePct}%) · Bonus +${bghAssessment.totalBonusPoints}/${bghAssessment.maxBonusPoints} · ${bghAssessment.eligibilityLabel}`,
+            tabId: "bgh",
           },
         ]
       : []),
@@ -224,7 +252,7 @@ export function ExecutiveSummary({
             Ringkasan Eksekutif Perencanaan MEP — {global.projectName}
           </h2>
           <p className="text-xs text-slate-600">
-            Rekapitulasi terintegrasi seluruh sistem MEP berdasarkan 8 modul perhitungan SNI
+            Rekapitulasi terintegrasi seluruh sistem MEP berdasarkan seluruh modul perhitungan &amp; audit SNI (L-01 s/d L-17)
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -402,7 +430,7 @@ export function ExecutiveSummary({
         <CardHeader className="border-b border-slate-100">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <CardTitle>Daftar Perhitungan MEP (Urutan Lampiran L-01 s/d L-11)</CardTitle>
+              <CardTitle>Daftar Perhitungan MEP (Urutan Lampiran L-01 s/d L-17)</CardTitle>
               <CardDescription>
                 Proyek: {global.projectName} · Bangunan: {global.buildingTypeLabel} · Lokasi:{" "}
                 {global.projectLocation} · Tahun: {global.projectYear}

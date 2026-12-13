@@ -52,6 +52,7 @@ import {
   AC_EFFICIENCY_STANDARDS,
   applyBghAutoSync,
   BGH_CATEGORY_META,
+  BGH_STORAGE_KEY,
   createDefaultBghState,
   evaluateBghAssessment,
   exportBghToCsv,
@@ -75,8 +76,6 @@ import { BghPrintableReport } from "./BghPrintableReport";
 import { FreeNumberInput } from "./FreeNumberInput";
 
 export type { BghMepSyncSnapshot } from "@/lib/sni/bgh";
-
-const BGH_STORAGE_KEY = "mep-calc-sni-bgh-v1";
 
 interface ModuleL17BghProps {
   syncSnapshot?: BghMepSyncSnapshot;

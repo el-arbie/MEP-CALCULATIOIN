@@ -1377,6 +1377,53 @@ export function exportBghToCsv(state: BghState, assessment: BghAssessmentResult)
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+export const BGH_STORAGE_KEY = "mep-calc-sni-bgh-v1";
+
+/**
+ * Memuat state BGH L-17 terbaru (termasuk yang tersimpan di browser),
+ * menyelaraskannya otomatis dengan L-01..L-16 bila inputMode = "AUTO",
+ * serta mengembalikan hasil evaluasi dan narasi RKS siap ekspor.
+ */
+export function loadEffectiveBghReportData(snapshot: BghMepSyncSnapshot): {
+  state: BghState;
+  assessment: BghAssessmentResult;
+  rksNarrative: string;
+} {
+  let rawState = createDefaultBghState({
+    projectName: snapshot.projectName,
+    location: snapshot.location,
+    totalFloorAreaM2: snapshot.totalFloorAreaM2,
+    mainElectricalKva: Number(snapshot.mainElectricalKva.toFixed(1)),
+    floorCount: snapshot.floorCount,
+  });
+
+  if (typeof window !== "undefined") {
+    try {
+      const saved = window.localStorage.getItem(BGH_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved) as BghState;
+        if (parsed && parsed.project && parsed.items) {
+          rawState = {
+            ...parsed,
+            inputMode: parsed.inputMode ?? "AUTO",
+          };
+        }
+      }
+    } catch {
+      // Abaikan error parsing localStorage
+    }
+  }
+
+  const effectiveState =
+    (rawState.inputMode ?? "AUTO") === "AUTO"
+      ? applyBghAutoSync(rawState, snapshot)
+      : rawState;
+  const assessment = evaluateBghAssessment(effectiveState);
+  const rksNarrative = generateBghRksNarrative(effectiveState, assessment);
+
+  return { state: effectiveState, assessment, rksNarrative };
+}
+
 export function exportBghToExcel(state: BghState, assessment: BghAssessmentResult) {
   const wb = XLSX.utils.book_new();
 

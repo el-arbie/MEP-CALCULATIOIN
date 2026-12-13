@@ -51,6 +51,10 @@ import {
   summarizeBuildingMasses,
   type AllModuleInputs,
 } from "@/lib/sni/defaults";
+import {
+  loadEffectiveBghReportData,
+  type BghMepSyncSnapshot,
+} from "@/lib/sni/bgh";
 import { exportEngineeringReportPdf, type PdfExportPayload } from "@/lib/sni/exportPdf";
 import { exportEngineeringReportWord } from "@/lib/sni/exportWord";
 import {
@@ -636,6 +640,7 @@ function computeAllModulesFromInputs(committedInputs: AllModuleInputs) {
     approxLengthM,
     approxWidthM,
     lightingPerHvacZoneW,
+    lightingInput: committedInputs.lighting,
     lightingResult,
     electricalInput,
     electricalResult,
@@ -911,7 +916,7 @@ export function MepCalcApp() {
       second: "2-digit",
     });
     setStatusBanner({
-      text: `Running selesai pada ${nowTime} & tersimpan otomatis ke Histori — Seluruh lampiran L-01 s/d L-14 & ringkasan eksekutif telah diperbarui (${stats.massCount} massa, ${stats.totalBuildingAreaM2.toLocaleString("id-ID")} m², ${syncedInputs.global.populationCount.toLocaleString("id-ID")} populasi).`,
+      text: `Running selesai pada ${nowTime} & tersimpan otomatis ke Histori — Seluruh lampiran L-01 s/d L-17 & ringkasan eksekutif telah diperbarui (${stats.massCount} massa, ${stats.totalBuildingAreaM2.toLocaleString("id-ID")} m², ${syncedInputs.global.populationCount.toLocaleString("id-ID")} populasi).`,
       tone: "success",
     });
   }, [draftInputs, committedInputs]);
@@ -947,37 +952,83 @@ export function MepCalcApp() {
     });
   }, []);
 
+  const buildBghSyncSnapshot = useCallback(
+    (
+      globalConfig: GlobalProjectConfig,
+      res: ReturnType<typeof computeAllModulesFromInputs>
+    ): BghMepSyncSnapshot => ({
+      projectName: globalConfig.projectName,
+      location: globalConfig.projectLocation,
+      totalFloorAreaM2: res.stats.totalBuildingAreaM2,
+      floorCount: res.stats.maxFloorCount,
+      mainElectricalKva: res.electricalResult.totalApparentKva,
+      ottvWm2: Number(res.ottvResult.overallOttvWm2.toFixed(2)),
+      wwrPercent: Number(
+        (globalConfig.cadBimAnalysis?.enabled
+          ? globalConfig.cadBimAnalysis.metrics.windowWallRatioPct
+          : res.ottvResult.averageWwrPercent
+        ).toFixed(1)
+      ),
+      rainCatchmentM2: res.drainageInput.catchmentAreaM2,
+      rainRetentionM3: Number(res.drainageResult.srahFloodVolumeM3.toFixed(2)),
+      rainDurationHr: res.drainageInput.rainDurationHr,
+      srahRequiredUnits: res.drainageResult.srahRequiredUnits,
+      hasPassiveVentilationRooms: res.hvacResult.roomResults?.some(
+        (r) => r.recommendedAcUnit.includes("Exhaust") || r.recommendedAcUnit.includes("Terbuka")
+      )
+        ? true
+        : undefined,
+      acTempC: res.hvacInput.indoorTempC,
+      hasFreshAirSupply:
+        res.hvacResult.totalFreshAirCfm > 0 && res.hvacInput.freshAirCfmPerPerson > 0,
+      lightingPass: res.lightingResult.sniStatus === "PASS",
+      hasElevatorAnalysis: res.elevatorResult.finalUnitCount >= 0,
+      elevatorVvvf: res.elevatorInput.driveType !== "HYDRAULIC",
+      pdamActive: res.waterInput.pdamSupplyRatio > 0 && res.waterResult.pdamSupplyQsM3 > 0,
+      hasBioStp: res.sanitationInput.systemType === "BIO_STP",
+    }),
+    []
+  );
+
   const toExportPayload = useCallback(
     (
       globalConfig: GlobalProjectConfig,
       res: ReturnType<typeof computeAllModulesFromInputs>
-    ): PdfExportPayload => ({
-      global: globalConfig,
-      lighting: res.lightingResult,
-      electrical: res.electricalResult,
-      water: res.waterResult,
-      pump: res.pumpResult,
-      hvac: res.hvacResult,
-      sanitation: res.sanitationResult,
-      drainage: res.drainageResult,
-      fire: res.fireResult,
-      lightningProtection: res.lightningResult,
-      lowCurrent: res.lowCurrentResult,
-      elevator: res.elevatorResult,
-      ottv: res.ottvResult,
-      schedule: res.schedule,
-      electricalInput: res.electricalInput,
-      waterInput: res.waterInput,
-      pumpInput: res.pumpInput,
-      hvacInput: res.hvacInput,
-      sanitationInput: res.sanitationInput,
-      drainageInput: res.drainageInput,
-      fireInput: res.fireInput,
-      lightningInput: res.lightningInput,
-      elevatorInput: res.elevatorInput,
-      ottvInput: res.ottvInput,
-    }),
-    []
+    ): PdfExportPayload => {
+      const bghSnapshot = buildBghSyncSnapshot(globalConfig, res);
+      const bghReport = loadEffectiveBghReportData(bghSnapshot);
+      return {
+        global: globalConfig,
+        lighting: res.lightingResult,
+        electrical: res.electricalResult,
+        water: res.waterResult,
+        pump: res.pumpResult,
+        hvac: res.hvacResult,
+        sanitation: res.sanitationResult,
+        drainage: res.drainageResult,
+        fire: res.fireResult,
+        lightningProtection: res.lightningResult,
+        lowCurrent: res.lowCurrentResult,
+        elevator: res.elevatorResult,
+        ottv: res.ottvResult,
+        schedule: res.schedule,
+        lightingInput: res.lightingInput,
+        electricalInput: res.electricalInput,
+        waterInput: res.waterInput,
+        pumpInput: res.pumpInput,
+        hvacInput: res.hvacInput,
+        sanitationInput: res.sanitationInput,
+        drainageInput: res.drainageInput,
+        fireInput: res.fireInput,
+        lightningInput: res.lightningInput,
+        elevatorInput: res.elevatorInput,
+        ottvInput: res.ottvInput,
+        bghState: bghReport.state,
+        bghAssessment: bghReport.assessment,
+        bghRksNarrative: bghReport.rksNarrative,
+      };
+    },
+    [buildBghSyncSnapshot]
   );
 
   const handleExportHistoryPdf = useCallback(
@@ -1020,10 +1071,31 @@ export function MepCalcApp() {
     [committedInputs]
   );
 
-  const buildExportPayload = useCallback(
-    (): PdfExportPayload => toExportPayload(committedInputs.global, computed),
-    [committedInputs.global, computed, toExportPayload]
+  const activeBghSyncSnapshot = useMemo(
+    () => buildBghSyncSnapshot(committedInputs.global, computed),
+    [committedInputs.global, computed, buildBghSyncSnapshot]
   );
+
+  const activeBghReport = useMemo(
+    () => loadEffectiveBghReportData(activeBghSyncSnapshot),
+    [activeBghSyncSnapshot]
+  );
+
+  const ensureLatestSyncedComputation = useCallback(() => {
+    if (!hasPendingChanges) {
+      return { globalConfig: committedInputs.global, res: computed };
+    }
+    const syncedInputs = synchronizeInputsForRun(draftInputs, committedInputs.global);
+    const nextComputed = computeAllModulesFromInputs(syncedInputs);
+    setDraftInputs(syncedInputs);
+    setCommittedInputs(syncedInputs);
+    return { globalConfig: syncedInputs.global, res: nextComputed };
+  }, [hasPendingChanges, draftInputs, committedInputs.global, computed]);
+
+  const buildExportPayload = useCallback((): PdfExportPayload => {
+    const { globalConfig, res } = ensureLatestSyncedComputation();
+    return toExportPayload(globalConfig, res);
+  }, [ensureLatestSyncedComputation, toExportPayload]);
 
   const handleExportPdf = () => {
     exportEngineeringReportPdf(buildExportPayload());
@@ -1031,6 +1103,15 @@ export function MepCalcApp() {
 
   const handleExportWord = async () => {
     await exportEngineeringReportWord(buildExportPayload());
+  };
+
+  const triggerPrintReport = () => {
+    if (hasPendingChanges) {
+      ensureLatestSyncedComputation();
+      window.setTimeout(() => handlePrint(), 80);
+    } else {
+      handlePrint();
+    }
   };
 
   return (
@@ -1114,7 +1195,7 @@ export function MepCalcApp() {
               type="button"
               variant="outline"
               size="sm"
-              onClick={() => handlePrint()}
+              onClick={triggerPrintReport}
               className="h-8 border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800 hover:text-white text-xs"
             >
               <Printer className="h-3.5 w-3.5" />
@@ -1263,10 +1344,11 @@ export function MepCalcApp() {
                 lowCurrent={computed.lowCurrentResult}
                 elevator={computed.elevatorResult}
                 ottv={computed.ottvResult}
+                bghAssessment={activeBghReport.assessment}
                 schedule={computed.schedule}
                 onExportPdf={handleExportPdf}
                 onExportWord={handleExportWord}
-                onPrintReport={() => handlePrint()}
+                onPrintReport={triggerPrintReport}
                 onNavigateModule={(id) => setActiveTab(id as ModuleTabId)}
               />
             )}
@@ -1419,44 +1501,7 @@ export function MepCalcApp() {
             )}
 
             {activeTab === "bgh" && (
-              <ModuleL17Bgh
-                syncSnapshot={{
-                  projectName: committedInputs.global.projectName,
-                  location: committedInputs.global.projectLocation,
-                  totalFloorAreaM2: computed.stats.totalBuildingAreaM2,
-                  floorCount: computed.stats.maxFloorCount,
-                  mainElectricalKva: computed.electricalResult.totalApparentKva,
-                  ottvWm2: Number(computed.ottvResult.overallOttvWm2.toFixed(2)),
-                  wwrPercent: Number(
-                    (committedInputs.global.cadBimAnalysis?.enabled
-                      ? committedInputs.global.cadBimAnalysis.metrics.windowWallRatioPct
-                      : computed.ottvResult.averageWwrPercent
-                    ).toFixed(1)
-                  ),
-                  rainCatchmentM2: computed.drainageInput.catchmentAreaM2,
-                  rainRetentionM3: Number(computed.drainageResult.srahFloodVolumeM3.toFixed(2)),
-                  rainDurationHr: computed.drainageInput.rainDurationHr,
-                  srahRequiredUnits: computed.drainageResult.srahRequiredUnits,
-                  hasPassiveVentilationRooms: computed.hvacResult.roomResults?.some(
-                    (r) =>
-                      r.recommendedAcUnit.includes("Exhaust") ||
-                      r.recommendedAcUnit.includes("Terbuka")
-                  )
-                    ? true
-                    : undefined,
-                  acTempC: computed.hvacInput.indoorTempC,
-                  hasFreshAirSupply:
-                    computed.hvacResult.totalFreshAirCfm > 0 &&
-                    computed.hvacInput.freshAirCfmPerPerson > 0,
-                  lightingPass: computed.lightingResult.sniStatus === "PASS",
-                  hasElevatorAnalysis: computed.elevatorResult.finalUnitCount >= 0,
-                  elevatorVvvf: computed.elevatorInput.driveType !== "HYDRAULIC",
-                  pdamActive:
-                    computed.waterInput.pdamSupplyRatio > 0 &&
-                    computed.waterResult.pdamSupplyQsM3 > 0,
-                  hasBioStp: computed.sanitationInput.systemType === "BIO_STP",
-                }}
-              />
+              <ModuleL17Bgh syncSnapshot={activeBghSyncSnapshot} />
             )}
 
             {activeTab === "history" && (
@@ -1499,6 +1544,19 @@ export function MepCalcApp() {
           elevator={computed.elevatorResult}
           ottv={computed.ottvResult}
           schedule={computed.schedule}
+          lightingInput={computed.lightingInput}
+          electricalInput={computed.electricalInput}
+          waterInput={computed.waterInput}
+          pumpInput={computed.pumpInput}
+          hvacInput={computed.hvacInput}
+          sanitationInput={computed.sanitationInput}
+          drainageInput={computed.drainageInput}
+          fireInput={computed.fireInput}
+          lightningInput={computed.lightningInput}
+          elevatorInput={computed.elevatorInput}
+          ottvInput={computed.ottvInput}
+          bghState={activeBghReport.state}
+          bghAssessment={activeBghReport.assessment}
         />
       </div>
     </div>

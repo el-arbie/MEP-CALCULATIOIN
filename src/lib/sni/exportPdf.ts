@@ -1,5 +1,13 @@
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
+import {
+  applyBghAutoSync,
+  createDefaultBghState,
+  evaluateBghAssessment,
+  generateBghRksNarrative,
+  type BghAssessmentResult,
+  type BghState,
+} from "./bgh";
 import { PATENTED_MEP_CONSULTANT, summarizeBuildingMasses } from "./defaults";
 import { BUILDING_TYPOLOGIES, INDONESIAN_CITIES, PIPE_MATERIALS } from "./presets";
 import type {
@@ -16,6 +24,7 @@ import type {
   GlobalProjectConfig,
   HvacInput,
   HvacResult,
+  LightingInput,
   LightingResult,
   LightningProtectionInput,
   LightningProtectionResult,
@@ -46,6 +55,7 @@ export interface PdfExportPayload {
   elevator?: ElevatorResult;
   ottv?: OttvResult;
   schedule: EquipmentScheduleItem[];
+  lightingInput?: LightingInput;
   electricalInput?: ElectricalInput;
   waterInput?: WaterSupplyInput;
   pumpInput?: PumpInput;
@@ -56,6 +66,9 @@ export interface PdfExportPayload {
   lightningInput?: LightningProtectionInput;
   elevatorInput?: ElevatorInput;
   ottvInput?: OttvInput;
+  bghState?: BghState;
+  bghAssessment?: BghAssessmentResult;
+  bghRksNarrative?: string;
 }
 
 type DocWithTable = jsPDF & { lastAutoTable?: { finalY: number } };
@@ -108,6 +121,8 @@ function toPdfSafeText(input: string | number | undefined | null): string {
     .replace(/±/g, "+/-")
     .replace(/•/g, "-")
     .replace(/▪/g, "-")
+    .replace(/×/g, "x")
+    .replace(/–|—/g, "-")
     .replace(/²/g, "2")
     .replace(/³/g, "3")
     .replace(/º/g, " deg")
@@ -564,6 +579,68 @@ function renderGeneralChapter1(
   return y;
 }
 
+export function resolveBghReportPayload(payload: PdfExportPayload): {
+  state: BghState;
+  assessment: BghAssessmentResult;
+  rksNarrative: string;
+} {
+  if (payload.bghState && payload.bghAssessment) {
+    return {
+      state: payload.bghState,
+      assessment: payload.bghAssessment,
+      rksNarrative:
+        payload.bghRksNarrative ??
+        generateBghRksNarrative(payload.bghState, payload.bghAssessment),
+    };
+  }
+  const stats = summarizeBuildingMasses(payload.global.buildingMasses);
+  const cad = payload.global.cadBimAnalysis;
+  const baseState = createDefaultBghState({
+    projectName: payload.global.projectName,
+    location: payload.global.projectLocation,
+    totalFloorAreaM2: stats.totalBuildingAreaM2,
+    mainElectricalKva: Number(payload.electrical.totalApparentKva.toFixed(1)),
+    floorCount: stats.maxFloorCount,
+  });
+  const syncedState = applyBghAutoSync(baseState, {
+    projectName: payload.global.projectName,
+    location: payload.global.projectLocation,
+    totalFloorAreaM2: stats.totalBuildingAreaM2,
+    floorCount: stats.maxFloorCount,
+    mainElectricalKva: payload.electrical.totalApparentKva,
+    ottvWm2: payload.ottv ? Number(payload.ottv.overallOttvWm2.toFixed(2)) : undefined,
+    wwrPercent: payload.ottv
+      ? Number(
+          (cad?.enabled ? cad.metrics.windowWallRatioPct : payload.ottv.averageWwrPercent).toFixed(
+            1
+          )
+        )
+      : undefined,
+    rainCatchmentM2: payload.drainageInput?.catchmentAreaM2 ?? stats.totalRoofAreaM2,
+    rainRetentionM3: Number(payload.drainage.srahFloodVolumeM3.toFixed(2)),
+    rainDurationHr: payload.drainageInput?.rainDurationHr,
+    srahRequiredUnits: payload.drainage.srahRequiredUnits,
+    hasPassiveVentilationRooms: payload.hvac.roomResults?.some(
+      (r) => r.recommendedAcUnit.includes("Exhaust") || r.recommendedAcUnit.includes("Terbuka")
+    )
+      ? true
+      : undefined,
+    acTempC: payload.hvacInput?.indoorTempC,
+    hasFreshAirSupply: payload.hvac.totalFreshAirCfm > 0,
+    lightingPass: payload.lighting.sniStatus === "PASS",
+    hasElevatorAnalysis: payload.elevator ? payload.elevator.finalUnitCount >= 0 : undefined,
+    elevatorVvvf: payload.elevatorInput ? payload.elevatorInput.driveType !== "HYDRAULIC" : undefined,
+    pdamActive: payload.water.pdamSupplyQsM3 > 0,
+    hasBioStp: payload.sanitationInput?.systemType === "BIO_STP",
+  });
+  const assessment = evaluateBghAssessment(syncedState);
+  return {
+    state: syncedState,
+    assessment,
+    rksNarrative: generateBghRksNarrative(syncedState, assessment),
+  };
+}
+
 export function exportEngineeringReportPdf(payload: PdfExportPayload) {
   const {
     global,
@@ -580,6 +657,7 @@ export function exportEngineeringReportPdf(payload: PdfExportPayload) {
     elevator,
     ottv,
     schedule,
+    lightingInput,
     electricalInput,
     waterInput,
     pumpInput,
@@ -591,6 +669,7 @@ export function exportEngineeringReportPdf(payload: PdfExportPayload) {
     elevatorInput,
     ottvInput,
   } = payload;
+  const resolvedBgh = resolveBghReportPayload(payload);
 
   const doc = new jsPDF({
     orientation: "portrait",
@@ -686,6 +765,7 @@ export function exportEngineeringReportPdf(payload: PdfExportPayload) {
     "-  PLAMBING, DRAINASE & SANITASI (SDP)",
     "-  ARUS KUAT (LAK)",
     "-  ARUS LEMAH (LAL)",
+    "-  BANGUNAN GEDUNG HIJAU (BGH)",
   ];
   doc.setFontSize(11.5);
   mainBullets.forEach((line, idx) => {
@@ -719,14 +799,14 @@ export function exportEngineeringReportPdf(payload: PdfExportPayload) {
   });
 
   // =========================================================================
-  // HALAMAN 2: INDEKS LAPORAN (L-01 s/d L-14) & REKAP CAD/BIM (PADUAN DATA KITA)
+  // HALAMAN 2: INDEKS LAPORAN (L-01 s/d L-17) & REKAP CAD/BIM / HUJAN
   // =========================================================================
   doc.addPage();
   let y = 22;
   doc.setFont("helvetica", "bold");
   doc.setFontSize(12);
   doc.setTextColor(...DARK_INK);
-  doc.text("RINGKASAN EKSEKUTIF, INDEKS LAMPIRAN (L-01 s/d L-14) & STANDAR SNI TERBARU", 18, y);
+  doc.text("RINGKASAN EKSEKUTIF, INDEKS LAMPIRAN (L-01 s/d L-17) & STANDAR SNI TERBARU", 18, y);
   y += 4;
   doc.setDrawColor(...DARK_INK);
   doc.setLineWidth(0.6);
@@ -781,11 +861,40 @@ export function exportEngineeringReportPdf(payload: PdfExportPayload) {
             ],
           ]
         : []),
+      [
+        "L-17",
+        "Audit & Perencanaan Bangunan Gedung Hijau (BGH)",
+        "Permen PUPR No. 21 Tahun 2021 (31 Kriteria MEP)",
+        `${resolvedBgh.assessment.mandatoryPassed}/${resolvedBgh.assessment.mandatoryTotal} Wajib (${resolvedBgh.assessment.mandatoryCompliancePct}%) | Bonus +${resolvedBgh.assessment.totalBonusPoints}/${resolvedBgh.assessment.maxBonusPoints} | ${resolvedBgh.assessment.eligibilityLabel}`,
+      ],
     ],
     HEADER_RULE,
     { 0: { cellWidth: 13, fontStyle: "bold" } },
     18
   );
+
+  if (global.historicalClimate) {
+    const hcMain = global.historicalClimate;
+    y = renderReportTable(
+      doc,
+      y,
+      ["PARAMETER CURAH HUJAN & IKLIM (L-01)", "SUMBER & RENTANG DATA", "NILAI TERPASANG PADA HITUNGAN"],
+      [
+        [
+          hcMain.sourceKind === "BMKG_FILE"
+            ? `BMKG (${hcMain.uploadedFileName ?? "CSV/Excel"})`
+            : "Satelit Open-Meteo Archive (ERA5)",
+          hcMain.startYear && hcMain.endYear
+            ? `${hcMain.startYear}-${hcMain.endYear} (${hcMain.selectedYears?.length ?? 10} thn dipilih)`
+            : `Tahun ${hcMain.year}`,
+          `I Desain = ${global.rainfallIntensityMmHr} mm/jam | R24 = ${formatNum(hcMain.maxDailyRainfallMm, 1)} mm/hr | T luar = ${formatNum(outdoorTempC, 1)} degC`,
+        ],
+      ],
+      ACCENT_BLUE,
+      { 0: { cellWidth: 52, fontStyle: "bold" } },
+      18
+    );
+  }
 
   if (cadBim?.enabled) {
     const revitMeta = cadBim.revitMetadata;
@@ -1062,6 +1171,21 @@ export function exportEngineeringReportPdf(payload: PdfExportPayload) {
     "LAMPIRAN 1",
     "PERHITUNGAN AIR CONDITIONING & COOLING LOAD (L-09)",
     "Paduan Ringkasan Peak Load, Langkah Rumus Matematis & Jadwal Kebutuhan Unit AC per Ruangan"
+  );
+
+  const hvacSummaryRows: (string | number)[][] = [
+    ["Suhu Udara Luar / Dalam Desain", `${formatNum(outdoorTempC, 1)} degC (Luar) / ${formatNum(indoorTempC, 1)} degC (Dalam)`, "Parameter input tata udara (L-09)"],
+    ["Total Beban Pendingin (Peak Load)", `${formatInt(hvac.totalCoolingBtuHr)} BTU/jam (${formatNum(hvac.totalCoolingKwThermal, 1)} kWt)`, `${formatNum(hvac.totalCoolingTr, 2)} TR | ${formatNum(hvac.totalCoolingPk, 1)} PK`],
+    ["Estimasi Daya Listrik Kompresor", `${formatNum(hvac.estimatedCompressorElecKw, 2)} kW`, `Rekomendasi Sistem: ${hvac.recommendedSystem}`],
+    ["Kebutuhan Fresh Air & Exhaust", `${formatInt(hvac.totalFreshAirCmh)} CMH (${formatInt(hvac.totalFreshAirCfm)} CFM)`, `Exhaust Toilet/ME: ${formatInt(hvac.exhaustAirCmh)} CMH`],
+  ];
+  y = renderReportTable(
+    doc,
+    y,
+    ["PARAMETER REKAPITULASI HVAC (L-09)", "HASIL PERHITUNGAN", "KETERANGAN / SISTEM"],
+    hvacSummaryRows,
+    ACCENT_BLUE,
+    { 0: { cellWidth: 56, fontStyle: "bold" } }
   );
 
   const hvacBreakdownRows = (hvac.loadBreakdown ?? []).map((b) => [
@@ -1353,6 +1477,52 @@ export function exportEngineeringReportPdf(payload: PdfExportPayload) {
   );
   y = renderSectionStepsTable(sdpCtx, y, "1.1.", "Rumus & Substitusi Kebutuhan Air Bersih Harian (L-02)", water.steps);
 
+  y = renderReportTable(
+    doc,
+    y,
+    ["PARAMETER & HASIL AIR BERSIH & TANGKI (L-02 / L-03)", "NILAI HITUNGAN", "KETERANGAN SNI"],
+    [
+      ["Populasi & Kebutuhan Satuan", `${formatInt(occupants)} Org x ${unitL} L/org/hr (+${lossPct}% losses)`, `Bersih ${formatInt(water.netDailyDemandLiters)} L/hr`],
+      ["Kebutuhan Total Harian (Qd)", `${formatNum(water.totalDailyDemandQdM3, 2)} m3/hari (${formatInt(water.totalDailyDemandQdLiters)} L/hr)`, `Rerata Qh = ${formatNum(water.averageHourlyQhM3, 2)} m3/jam`],
+      ["Debit Puncak Jam & Menit", `Qh-max = ${formatNum(water.peakHourQhMaxM3, 2)} m3/jam`, `Qm-max = ${formatNum(water.peakMinuteQmMaxLpm, 1)} LPM`],
+      ["Suplai PDAM & Ground Water Tank", `Qs PDAM = ${formatNum(water.pdamSupplyQsM3, 2)} m3/hari | GWT Domestik = ${formatNum(water.gwtDomesticM3, 2)} m3`, `Total GWT (+Fire) = ${formatNum(water.gwtTotalWithFireM3, 2)} m3`],
+      ["Tangki Air Atas (Roof Tank / TAA)", `VE = ${formatNum(water.roofTankVeM3, 2)} m3`, `Pompa Pengisi Qpu = ${formatNum(water.transferPumpFlowLpm, 1)} LPM`],
+    ],
+    ACCENT_BLUE,
+    { 0: { cellWidth: 62, fontStyle: "bold" } }
+  );
+
+  if (water.hourlyProfile && water.hourlyProfile.length > 0) {
+    const half = Math.ceil(water.hourlyProfile.length / 2);
+    const hourlyRows: (string | number)[][] = Array.from({ length: half }, (_, i) => {
+      const a = water.hourlyProfile[i];
+      const b = water.hourlyProfile[i + half];
+      return [
+        a.hour,
+        formatNum(a.demandM3, 2),
+        formatNum(a.pdamM3, 2),
+        b ? b.hour : "-",
+        b ? formatNum(b.demandM3, 2) : "-",
+        b ? formatNum(b.pdamM3, 2) : "-",
+      ];
+    });
+    y = renderReportTable(
+      doc,
+      y,
+      ["JAM", "DEMAND (m3)", "PDAM (m3)", "JAM", "DEMAND (m3)", "PDAM (m3)"],
+      hourlyRows,
+      HEADER_RULE,
+      {
+        0: { halign: "center", fontStyle: "bold" },
+        1: { halign: "right" },
+        2: { halign: "right" },
+        3: { halign: "center", fontStyle: "bold" },
+        4: { halign: "right" },
+        5: { halign: "right" },
+      }
+    );
+  }
+
   // Blok Diagram Vektor Neraca Air Bersih (mirip Page 97)
   y = ensureSpace(sdpCtx, y, 42);
   doc.setFont("helvetica", "bold");
@@ -1421,23 +1591,35 @@ export function exportEngineeringReportPdf(payload: PdfExportPayload) {
 
   // LAMPIRAN 3: POMPA ANGKAT & HEAD LOSS (PERSIS HALAMAN 100)
   y = drawAppendixBadgeHeader(sdpCtx, "LAMPIRAN 3", "PERHITUNGAN POMPA ANGKAT LP-1, 2 & HEAD LOSS (L-04)");
+  const transferFlowLpm = pumpInput?.flowRateLpm ?? Math.round((pump.flowRateM3Hr * 1000) / 60);
   y = renderReportTable(
     doc,
     y,
-    ["NO", "URAIAN KOMPONEN PIPA TRANSFER", "DN (mm)", "JLH", "FLOW (LPM)", "TOTAL L/eq (m)", "HEAD LOSS (mka)"],
+    ["NO", "URAIAN KOMPONEN / PARAMETER POMPA TRANSFER (L-04)", "DN / QTY", "FLOW", "KECEPATAN / K", "HASIL / HEAD"],
     [
-      ["1", `Pipa Lurus (${pipeMaterialLabel})`, pump.dischargePipeMm, 1, formatNum(pumpInput?.flowRateLpm ?? 50, 0), formatNum(pumpInput?.pipeLengthM ?? 40, 1), formatNum(pump.frictionLossM, 3)],
-      ["2", "Elbow 90 deg", pump.dischargePipeMm, pumpInput?.elbow90Count ?? 8, formatNum(pumpInput?.flowRateLpm ?? 50, 0), "-", "-"],
-      ["3", "Gate Valve, Check Valve, Strainer & Tee (Minor Losses)", pump.dischargePipeMm, (pumpInput?.gateValveCount ?? 2) + (pumpInput?.checkValveCount ?? 1), formatNum(pumpInput?.flowRateLpm ?? 50, 0), "Akumulasi K*v2/2g", formatNum(pump.minorLossM, 3)],
-      ["-", "TOTAL HEAD STATIS + SERVIS + LOSSES -> TOTAL DYNAMIC HEAD (TDH)", "-", "-", formatNum(pumpInput?.flowRateLpm ?? 50, 0), `v = ${formatNum(pump.velocityMs, 2)} m/dtk`, `${formatNum(pump.totalDynamicHeadM, 1)} mka`],
+      ["1", `Pipa Lurus (${pipeMaterialLabel}, C = ${pump.hazenWilliamsC})`, `Suction DN ${pump.suctionPipeMm} / Disch. DN ${pump.dischargePipeMm} mm`, `${formatNum(transferFlowLpm, 0)} LPM (${formatNum(pump.flowRateM3Hr, 2)} m3/j)`, `v = ${formatNum(pump.velocityMs, 2)} m/dtk (${pump.velocityStatus})`, `hf = ${formatNum(pump.frictionLossM, 3)} mka`],
+      ["2", "Aksesoris (Elbow 90, Gate/Check Valve & Tee)", `${pumpInput?.elbow90Count ?? 8} Elbow · ${pumpInput?.gateValveCount ?? 2} GV · ${pumpInput?.checkValveCount ?? 1} CV`, `${formatNum(transferFlowLpm, 0)} LPM`, "Minor Loss K*v2/2g", `hm = ${formatNum(pump.minorLossM, 3)} mka`],
+      ["3", "Total Dynamic Head (TDH) & Header Pipa", `Static ${pumpInput?.staticHeadM ?? "-"}m + Sisa ${pumpInput?.residualHeadM ?? "-"}m (Header DN ${pump.headerPipeMm})`, `${formatNum(pump.flowRateM3Hr, 2)} m3/jam`, `P hidr = ${formatNum(pump.hydraulicPowerKw, 2)} kW | P poros = ${formatNum(pump.shaftPowerKw, 2)} kW`, `TDH = ${formatNum(pump.totalDynamicHeadM, 1)} mka`],
+      ["4", "Rekomendasi Motor & Konfigurasi Pompa", pump.pumpConfigLabel, "-", "-", `Motor ${pump.recommendedMotorKw} kW`],
     ],
     HEADER_RULE,
-    { 0: { halign: "center", cellWidth: 10 }, 2: { halign: "center" }, 3: { halign: "center" }, 4: { halign: "right" }, 6: { halign: "right" } }
+    { 0: { halign: "center", cellWidth: 9 }, 5: { halign: "right", fontStyle: "bold" } }
   );
   y = renderSectionStepsTable(sdpCtx, y, "3.1.", "Rumus Hazen-Williams & Daya Motor Pompa Angkat (L-04)", pump.steps);
 
   // LAMPIRAN 4: POMPA BOOSTER (PERSIS HALAMAN 102)
   y = drawAppendixBadgeHeader(sdpCtx, "LAMPIRAN 4", "KAPASITAS & TEKANAN POMPA BOOSTER BP-1, 2 (L-05)");
+  y = renderReportTable(
+    doc,
+    y,
+    ["PARAMETER POMPA BOOSTER (L-05)", "NILAI HITUNGAN", "KONFIGURASI / SPESIFIKASI"],
+    [
+      ["Kapasitas Aliran & Head Tekan Booster", `${formatNum(pump.boosterFlowLpm, 0)} LPM | Head ${formatNum(pump.boosterHeadM, 1)} mka`, `${pumpInput?.boosterUpperFloorsCount ?? 2} lt atas · sisa ${pumpInput?.boosterResidualBar ?? 1.5} bar`],
+      ["Daya Motor & Sistem Konfigurasi", `${pump.boosterMotorKw} kW`, pump.boosterConfigLabel],
+    ],
+    ACCENT_BLUE,
+    { 0: { cellWidth: 58, fontStyle: "bold" } }
+  );
   y = renderSectionStepsTable(
     sdpCtx,
     y,
@@ -1448,6 +1630,20 @@ export function exportEngineeringReportPdf(payload: PdfExportPayload) {
 
   // LAMPIRAN 5 & 6: SISTEM AIR HUJAN & TABEL BEBAN TALANG ATAP (PERSIS HALAMAN 104-107)
   y = drawAppendixBadgeHeader(sdpCtx, "LAMPIRAN 5", "SISTEM AIR HUJAN ATAP & DIMENSI PIPA (L-07)");
+  const drainAreaAuto = drainageInput ? (drainageInput.syncCatchmentArea ?? drainageInput.syncFromGlobal) : true;
+  const drainRainAuto = drainageInput ? (drainageInput.syncRainfallIntensity ?? drainageInput.syncFromGlobal) : true;
+  y = renderReportTable(
+    doc,
+    y,
+    ["PARAMETER & HASIL DRAINASE ATAP (L-07)", "NILAI / MODE INPUT", "HASIL PERHITUNGAN SNI 8153:2015"],
+    [
+      ["Luas Tangkapan Atap (A)", `${formatInt(drainageInput?.catchmentAreaM2 ?? stats.totalRoofAreaM2)} m2 (${drainAreaAuto ? "Auto Global" : "Input Manual"})`, `Debit Limpasan Q = ${formatNum(drainage.totalRunoffLps, 2)} L/dtk (${formatNum(drainage.totalRunoffM3Hr, 2)} m3/j)`],
+      ["Intensitas Hujan (I) & Koef. C", `I = ${drainageInput?.rainfallIntensityMmHr ?? global.rainfallIntensityMmHr} mm/jam (${drainRainAuto ? "Auto" : "Input Manual"}) · C = ${drainageInput?.runoffCoeffC ?? 0.95}`, `${drainageInput?.downspoutCount ?? "-"} Pipa Tegak @ ${formatNum(drainage.flowPerDownspoutLps, 2)} L/dtk -> DN ${drainage.recommendedDownspoutMm} mm`],
+      ["Kemiringan Talang & Kolektor Horizontal", `Kemiringan ${drainageInput?.gutterSlopePercent ?? 1}%`, `Kolektor Horizontal Utama: DN ${drainage.recommendedHorizontalPipeMm} mm`],
+    ],
+    ACCENT_BLUE,
+    { 0: { cellWidth: 58, fontStyle: "bold" } }
+  );
   y = renderSectionStepsTable(sdpCtx, y, "5.1.", "Perhitungan Debit Limpasan Rasional & Dimensi Talang (L-07)", drainage.steps.slice(0, 2));
 
   y = drawAppendixBadgeHeader(
@@ -1483,6 +1679,18 @@ export function exportEngineeringReportPdf(payload: PdfExportPayload) {
     "PERHITUNGAN KOLAM SUMUR RESAPAN AIR HUJAN / SRAH (L-08)",
     "Referensi: SNI 03-2453-2002 (Metode Sunjoto)"
   );
+  y = renderReportTable(
+    doc,
+    y,
+    ["PARAMETER & HASIL SRAH (L-08)", "NILAI DESAIN", "KETERANGAN / KAPASITAS"],
+    [
+      ["Durasi Hujan & Permeabilitas Tanah (K)", `t = ${drainageInput?.rainDurationHr ?? 1.5} jam | K = ${drainageInput?.soilPermeabilityMPerHr ?? 0.06} m/jam`, `Volume Andil Banjir Vab = ${formatNum(drainage.srahFloodVolumeM3, 2)} m3`],
+      ["Dimensi & Kapasitas 1 Unit SRAH", `Diameter ${drainageInput?.srahDiameterM ?? 1.2} m x Kedalaman ${drainageInput?.srahDepthM ?? 2.5} m`, `Tampungan ${formatNum(drainage.srahSingleUnitVolumeM3, 2)} m3 + Resapan ${formatNum(drainage.srahSingleUnitInfiltrationM3, 2)} m3`],
+      ["Kebutuhan Jumlah Sumur Resapan (SRAH)", `${drainage.srahRequiredUnits} Unit SRAH`, "Metode Hidrolika Sunjoto SNI 03-2453-2002"],
+    ],
+    ACCENT_BLUE,
+    { 0: { cellWidth: 58, fontStyle: "bold" } }
+  );
   y = renderSectionStepsTable(sdpCtx, y, "7.1.", "Rumus & Substitusi Metode Sunjoto SRAH (L-08)", drainage.steps.slice(2));
 
   // LAMPIRAN 8: STP / AIR BUANGAN (PERSIS HALAMAN 112)
@@ -1492,6 +1700,18 @@ export function exportEngineeringReportPdf(payload: PdfExportPayload) {
     y,
     `Dasar Perhitungan: Limbah domestik sebesar ${sanitationInput?.wastewaterRatioPercent ?? 80}% dari total kebutuhan air bersih dengan waktu tinggal (detention time) ${sanitationInput?.detentionTimeDays ?? 1.5} hari mengacu SNI 2398:2017 & baku mutu Permen LHK P.68/2016. Dimensi rekomendasi tangki pengolahan: ${sanitation.recLengthM} m x ${sanitation.recWidthM} m x ${sanitation.recDepthM} m.`,
     18
+  );
+  y = renderReportTable(
+    doc,
+    y,
+    ["PARAMETER & HASIL PENGOLAHAN AIR LIMBAH (STP)", "NILAI HITUNGAN", "SPESIFIKASI SNI 2398:2017"],
+    [
+      ["Jenis Sistem & Populasi", `${sanitationInput?.systemType ?? "BIO_STP"} (${sanitationInput?.soilType ?? "SANDY_LOAM"}) · ${formatInt(sanitationInput?.occupantsCount ?? occupants)} Org`, `Debit Air Limbah = ${formatNum(sanitation.wastewaterFlowM3Day, 2)} m3/hari (${formatInt(sanitation.wastewaterFlowLDays)} L/hr)`],
+      ["Rincian Volume Tangki (Va + Vl + Freeboard)", `Va = ${formatNum(sanitation.detentionVolumeVaM3, 2)} m3 · Vl = ${formatNum(sanitation.sludgeVolumeVlM3, 2)} m3 · Basah = ${formatNum(sanitation.wetVolumeM3, 2)} m3`, `Freeboard = ${formatNum(sanitation.freeboardVolumeM3, 2)} m3 -> Total ${formatNum(sanitation.totalTankVolumeM3, 2)} m3`],
+      ["Dimensi Tangki & Sumur/Bidang Resapan", `${sanitation.recLengthM} x ${sanitation.recWidthM} x ${sanitation.recDepthM} m`, `Resapan ${formatNum(sanitation.absorptionFieldLengthM, 1)} m | ${sanitation.infiltrationWellUnits} Unit Sumur Resapan`],
+    ],
+    ACCENT_BLUE,
+    { 0: { cellWidth: 58, fontStyle: "bold" } }
   );
   y = renderSectionStepsTable(sdpCtx, y, "8.1.", "Rumus & Kapasitas Unit Pengolahan Air Limbah / STP (L-06)", sanitation.steps);
 
@@ -1724,7 +1944,7 @@ export function exportEngineeringReportPdf(payload: PdfExportPayload) {
   y = drawBodyParagraph(
     lakCtx,
     y,
-    `Susut tegangan 3-fasa Vd = (akar 3 x ZI x L x Imaks) / (N x 1000). Pada panjang feeder terjauh L = ${electrical.maxFeederLengthM ?? 45} m diperoleh %Delta V = ${formatNum(electrical.voltageDropPercent ?? 1.2, 2)}% (MEMENUHI batas maks <= 4% sesuai PUIL 2020). Rincian multi-panel pada Lampiran 3.`,
+    `Susut tegangan 3-fasa Vd = (akar 3 x ZI x L x Imaks) / (N x 1000). Pada panjang feeder terjauh L = ${electrical.maxFeederLengthM ?? 45} m diperoleh %Delta V = ${formatNum(electrical.voltageDropPercent ?? 0, 2)}% (${(electrical.voltageDropPercent ?? 0) <= 4 ? "MEMENUHI" : "PERLU PENYESUAIAN"} batas maks <= 4% sesuai PUIL 2020). Rincian multi-panel pada Lampiran 3.`,
     30
   );
 
@@ -1775,12 +1995,12 @@ export function exportEngineeringReportPdf(payload: PdfExportPayload) {
   y = renderReportTable(
     doc,
     y,
-    ["TITIK GANGGUAN / MODUL", "BASIS REAKTANSI / RUMUS REFERENSI", "HASIL PERHITUNGAN & SPESIFIKASI"],
+    ["TITIK GANGGUAN / MODUL", "PARAMETER INPUT & RUMUS REFERENSI", "HASIL PERHITUNGAN & SPESIFIKASI"],
     [
       ["Arus Hubung Singkat Busbar PUTR/MDB", `Trafo ${sCBaseKva} kVA (Uk = 4%), Isc = S / (akar 3 x 0,38 x Zpu)`, `Isc Busbar MDB ~= ${formatNum(iscMdbKa, 1)} kA (Breaking Capacity MCCB/ACB >= ${Math.ceil(iscMdbKa / 5) * 5} kA)`],
-      ["Proteksi Petir Eksternal (L-11)", `Td=${lightningInput?.thunderstormDaysTd ?? "-"}, Ae=${formatInt(lightningProtection.equivalentAreaAeM2)} m2 [SNI 03-7015-2004 & IEC 62305]`, `Nd = ${formatNum(lightningProtection.annualStrikeFrequencyNd, 4)}/th | ${lightningProtection.protectionLevelLabel} | ${lightningProtection.airTerminalCount} Air Term. | BC ${lightningProtection.recommendedBcCableMm2} mm2`],
-      ["APAR, IHB & Hydrant (L-13)", `Kelas Bahaya ${fireInput?.hazardClass ?? "RINGAN"} [SNI 03-1745-2000 & Permenaker 04/1980]`, `${fire.totalAparUnits} APAR (${fire.aparSpec}) | ${fire.totalIhbUnits} IHB | ${fire.pillarHydrantUnits} Pilar Hydrant (${fire.hydrantFlowGpm} GPM)`],
-      ["Sprinkler Otomatis (L-13)", "SNI 3989:2024 (Revisi SNI 03-3989-2000) & SNI 03-6570-2001", `${fire.totalSprinklerHeads} Head Sprinkler (${fire.sprinklerFlowGpm} GPM) | Fire Tank ${formatNum(fire.totalFireReserveM3, 1)} m3 (${fire.firePumpSpec})`],
+      ["Proteksi Petir Eksternal (L-11)", `P x L x T = ${lightningInput?.buildingLengthM ?? "-"} x ${lightningInput?.buildingWidthM ?? "-"} x ${lightningInput?.buildingHeightM ?? "-"} m · Td=${lightningInput?.thunderstormDaysTd ?? "-"} hr/th · Ae=${formatInt(lightningProtection.equivalentAreaAeM2)} m2`, `Nd = ${formatNum(lightningProtection.annualStrikeFrequencyNd, 4)}/th (Nc ${formatNum(lightningInput?.allowableFrequencyNc ?? 0.1, 4)}) | ${lightningProtection.protectionLevelLabel} (Rs=${formatNum(lightningProtection.strikingDistanceRsM, 1)}m) | ${lightningProtection.airTerminalCount} Air Term. | BC ${lightningProtection.recommendedBcCableMm2} mm2`],
+      ["APAR, IHB & Hydrant (L-13)", `Kelas Bahaya ${fireInput?.hazardClass ?? "RINGAN"} [SNI 03-1745-2000 & Permenaker 04/1980]`, `${fire.totalAparUnits} APAR (${fire.aparSpec}) | ${fire.totalIhbUnits} IHB | ${fire.pillarHydrantUnits} Pilar Hydrant (${fire.hydrantFlowLpm} LPM / ${fire.hydrantFlowGpm} GPM) | Cadangan Hydrant ${formatNum(fire.fireReserveHydrantM3, 1)} m3`],
+      ["Sprinkler Otomatis & Fire Pump (L-13)", `Cakupan ${fire.sprinklerCoveragePerHeadM2} m2/head [SNI 3989:2024 & SNI 03-6570-2001]`, `${fire.totalSprinklerHeads} Head Sprinkler (${fire.sprinklerFlowLpm} LPM / ${fire.sprinklerFlowGpm} GPM, Cadangan ${formatNum(fire.fireReserveSprinklerM3, 1)} m3) | Total Fire Reserve ${formatNum(fire.totalFireReserveM3, 1)} m3 | ${fire.firePumpSpec}`],
     ],
     HEADER_RULE,
     { 0: { cellWidth: 46, fontStyle: "bold" } }
@@ -1875,6 +2095,19 @@ export function exportEngineeringReportPdf(payload: PdfExportPayload) {
     "PERHITUNGAN PENCAHAYAAN & AUDIT LPD PER RUANGAN (L-10)",
     "Metode Lumen & Pemilihan Watt Armatur Otomatis per Luasan (SNI 6197:2020 & SNI 03-6575-2001)"
   );
+  y = renderReportTable(
+    doc,
+    y,
+    ["PARAMETER REKAPITULASI TATA CAHAYA (L-10)", "NILAI TERHITUNG", "STATUS / STANDAR SNI 6197:2020"],
+    [
+      ["Mode & Pilihan Armatur", `${lighting.mode} (${lighting.selectedLampSummary ?? "-"})`, `Luas Total ${formatInt(lighting.areaM2)} m2 · h = ${formatNum(lighting.mountingHeightM, 2)} m · k = ${formatNum(lighting.roomIndexK, 2)}`],
+      ["Jumlah Titik Lampu & Tata Letak", `${formatInt(lighting.totalLampCount)} Titik (${lighting.lampCountPerRoom}/ruang)`, `Saran Grid: ${lighting.gridSuggestion} · Plafon ${lightingInput?.ceilingHeightM ?? 2.8} m`],
+      ["Total Daya & Iluminansi Rata-rata", `${formatInt(lighting.totalBuildingLightingW)} W (${formatNum(lighting.totalBuildingLightingKw, 2)} kW)`, `Iluminansi E = ${formatInt(lighting.actualLux)} Lux`],
+      ["Audit LPD (Watt/m2)", `${formatNum(lighting.lpdWattPerM2, 2)} W/m2 (Batas Maks ${lighting.maxLpdLimit} W/m2)`, `Margin ${formatNum(lighting.lpdMarginPercent, 1)}% -> Status ${lighting.sniStatus}`],
+    ],
+    ACCENT_BLUE,
+    { 0: { cellWidth: 58, fontStyle: "bold" } }
+  );
   y = renderSectionStepsTable(lakCtx, y, "5.1.", "Rumus & Substitusi Tata Cahaya Gedung (L-10)", lighting.steps);
   if (lighting.photometricSummary) {
     const ps = lighting.photometricSummary;
@@ -1928,10 +2161,10 @@ export function exportEngineeringReportPdf(payload: PdfExportPayload) {
       y,
       ["PARAMETER LIFT", "NILAI / SPESIFIKASI", "KETERANGAN SNI 03-6573-2001"],
       [
-        ["Mode & Jumlah Unit Lift", `${elevator.finalUnitCount} Unit (${elevator.isManualCount ? "Input Manual Pengguna" : "Otomatis SNI"})`, `Rekomendasi otomatis SNI: ${elevator.recommendedUnitCount} unit`],
-        ["Kapasitas Kabin & Kecepatan", `${formatInt(elevatorInput?.carCapacityKg ?? 1000)} kg (${elevator.nominalPersonsPerCar} org) @ ${elevatorInput?.ratedSpeedMps ?? 1.5} m/s`, `Muatan efektif 80% = ${elevator.effectivePersonsPerCar} org/trip | Penggerak ${elevatorInput?.driveType ?? "GEARLESS_VVVF"}`],
-        ["Trafik 5-Menit & Interval", `HC5 = ${elevator.actualGhcPersons} org (${elevator.actualHc5Percent}%) | Tunggu ${elevator.waitingIntervalSec} dtk`, `RTT = ${elevator.roundTripTimeSec} dtk | Status SNI: ${elevator.sniStatus}`],
-        ["Daya Listrik & Proteksi", `${elevator.unitRatedKw} kW/unit (Demand ${elevator.totalDemandKw} kW / ${elevator.totalApparentKva} kVA)`, `DF = ${elevator.diversityFactor} | In = ${elevator.nominalCurrentA} A | MCCB ${elevator.recommendedBreakerA} A`],
+        ["Mode & Jumlah Unit Lift", `${elevator.finalUnitCount} Unit (${elevator.isManualCount ? "Input Manual Pengguna" : "Otomatis SNI"})`, `Kapasitas butuh ${elevator.unitsByCapacity} unit · Tunggu butuh ${elevator.unitsByWaitingTime} unit -> Rec ${elevator.recommendedUnitCount} unit`],
+        ["Kapasitas Kabin, Lantai & Kecepatan", `${formatInt(elevatorInput?.carCapacityKg ?? 1000)} kg (${elevator.nominalPersonsPerCar} org) @ ${elevatorInput?.ratedSpeedMps ?? 1.5} m/s · Travel ${formatNum(elevator.travelHeightM, 1)} m`, `Muatan efektif = ${elevator.effectivePersonsPerCar} org/trip | S=${elevator.probableStopsS} · Hrev=${elevator.highestReversalFloorHrev} | ${elevatorInput?.driveType ?? "GEARLESS_VVVF"}`],
+        ["Trafik 5-Menit & Waktu Tunggu", `HC5 Aktual = ${elevator.actualGhcPersons} org (${elevator.actualHc5Percent}% vs req ${elevator.requiredHc5Persons} org) | Tunggu ${elevator.waitingIntervalSec} dtk`, `UHC/unit = ${elevator.unitHandlingCapacity5Min} org | RTT = ${elevator.roundTripTimeSec} dtk | Status SNI: ${elevator.sniStatus}`],
+        ["Daya Mekanik, Motor, Demand & Proteksi", `Mekanik ${elevator.unitMechanicalKw} kW | Motor ${elevator.unitMotorKw} kW | Rated ${elevator.unitRatedKw} kW/unit`, `Installed ${elevator.totalInstalledKw} kW · DF ${elevator.diversityFactor} -> Demand ${elevator.totalDemandKw} kW (${elevator.totalApparentKva} kVA) | In ${elevator.nominalCurrentA} A | MCCB ${elevator.recommendedBreakerA} A`],
       ],
       ACCENT_BLUE,
       { 0: { cellWidth: 46, fontStyle: "bold" } }
@@ -2120,6 +2353,173 @@ export function exportEngineeringReportPdf(payload: PdfExportPayload) {
       HEADER_RULE,
       { 0: { halign: "center", fontStyle: "bold" } }
     );
+  }
+
+  // =========================================================================
+  // BAGIAN 5: SISTEM PENILAIAN & PERENCANAAN BGH (L-17 · PERMEN PUPR 21/2021)
+  // =========================================================================
+  {
+    const { state: bghSt, assessment: bghRes, rksNarrative: bghRks } = resolvedBgh;
+    drawSubReportCover(
+      doc,
+      global.projectName,
+      pdfCoverLocation,
+      "BANGUNAN GEDUNG HIJAU (BGH)",
+      consultantName,
+      monthYearLabel
+    );
+
+    doc.addPage();
+    const bghTocPage = doc.getNumberOfPages();
+    const bghToc: TocEntry[] = [
+      { label: "1. UMUM & RINGKASAN PROYEK BGH", level: 0 },
+      { label: "2. REKAPITULASI CAPAIAN 5 KATEGORI BGH MEP", level: 0 },
+      { label: "3. AUDIT 31 KRITERIA CHECKLIST BGH MEP", level: 0 },
+      { label: "4. REKOMENDASI NARASI RKS & DED BGH OTOMATIS", level: 0 },
+    ];
+
+    doc.addPage();
+    const bghCtx: ReportContext = {
+      doc,
+      projectName: global.projectName,
+      projectLocation: pdfLocation,
+      buildingTypeLabel: global.buildingTypeLabel,
+      typologyLabel: typology?.label ?? "Bangunan Gedung",
+      consultantName,
+      monthYearLabel,
+      sectionLabel: "BGH L-17",
+      contentStartPdfPage: doc.getNumberOfPages(),
+      maxFloorCount: stats.maxFloorCount,
+      totalBuildingAreaM2: stats.totalBuildingAreaM2,
+      totalPopulation: stats.totalPopulation,
+      massSummaryRows: dataBangunanRows,
+    };
+    drawFooterNumber(doc, 1);
+
+    y = drawMainSectionHeading(
+      bghCtx,
+      20,
+      "1.",
+      "UMUM & RINGKASAN KEPATUHAN BGH BIDANG MEP (L-17)",
+      bghToc
+    );
+    y = drawBodyParagraph(
+      bghCtx,
+      y,
+      "Penilaian dan perencanaan Bangunan Gedung Hijau (BGH) Bidang Mekanikal, Elektrikal, dan Plambing (MEP) disusun berdasarkan Peraturan Menteri PUPR No. 21 Tahun 2021 serta Standar Nasional Indonesia (SNI) terkait (SNI 6389:2020, SNI 6390:2020, SNI 6197:2020, SNI 8153:2015, SNI 03-2453-2002, SNI 03-6572-2001, SNI 03-6573-2001, dan SNI 2398:2017).",
+      18
+    );
+    y = renderReportTable(
+      doc,
+      y,
+      ["PARAMETER PROYEK & SKOR BGH (L-17)", "NILAI / STATUS PENILAIAN"],
+      [
+        ["Mode Sumber Data BGH", (bghSt.inputMode ?? "AUTO") === "AUTO" ? "Otomatis Sinkron Modul L-01 s.d. L-16" : "Input Manual Pengguna"],
+        ["Proyek & Lokasi", `${bghSt.project.projectName} — ${bghSt.project.location}`],
+        ["Luas Lantai Total & Lantai", `${formatInt(bghSt.project.totalFloorAreaM2)} m2 (${bghSt.project.floorCount} Lantai)`],
+        ["Kapasitas Daya Listrik Utama", `${formatInt(bghSt.project.mainElectricalKva)} kVA (${bghSt.project.mainElectricalKva > 100 ? "Wajib Submeter > 100 kVA" : "<= 100 kVA"})`],
+        ["Pemenuhan Kriteria Wajib BGH", `${bghRes.mandatoryPassed} / ${bghRes.mandatoryTotal} Item (${bghRes.mandatoryCompliancePct}%) · Tidak Memenuhi: ${bghRes.mandatoryFailed} · Belum Diisi: ${bghRes.mandatoryUnfilled}`],
+        ["Total Poin Bonus BGH", `+${bghRes.totalBonusPoints} / ${bghRes.maxBonusPoints} Poin (Hemat Energi + Meter Grey/Black Water)`],
+        ["Status Kelayakan BGH MEP", bghRes.eligibilityLabel],
+      ],
+      ACCENT_BLUE,
+      { 0: { cellWidth: 64, fontStyle: "bold" } },
+      18
+    );
+
+    y = drawMainSectionHeading(
+      bghCtx,
+      y,
+      "2.",
+      "REKAPITULASI CAPAIAN PER 5 KATEGORI BGH MEP",
+      bghToc
+    );
+    y = renderReportTable(
+      doc,
+      y,
+      ["KODE", "KATEGORI BGH MEP", "ITEM", "MEMENUHI", "TDK MEMENUHI", "BLM DIISI", "CAPAIAN", "BONUS"],
+      bghRes.categories.map((c) => [
+        `Kat. ${c.id}`,
+        c.shortTitle,
+        c.totalItems,
+        c.memenuhiCount,
+        c.tidakMemenuhiCount,
+        c.belumDiisiCount,
+        `${c.compliancePct}%`,
+        `${c.bonusPointsEarned}/${c.maxBonusPoints}`,
+      ]),
+      HEADER_RULE,
+      {
+        0: { halign: "center", fontStyle: "bold" },
+        2: { halign: "center" },
+        3: { halign: "center" },
+        4: { halign: "center" },
+        5: { halign: "center" },
+        6: { halign: "right", fontStyle: "bold" },
+        7: { halign: "center" },
+      },
+      18
+    );
+
+    y = drawMainSectionHeading(
+      bghCtx,
+      y,
+      "3.",
+      "AUDIT LENGKAP 31 KRITERIA CHECKLIST BGH BIDANG MEP",
+      bghToc
+    );
+    y = renderReportTable(
+      doc,
+      y,
+      ["NO", "ID", "KATEGORI & SUB-KATEGORI", "KRITERIA TEKNIS & SNI", "NILAI TERUKUR", "STATUS & VALIDASI", "PTS"],
+      bghRes.evaluations.map((ev) => [
+        ev.def.number,
+        ev.def.id,
+        `[${ev.def.category}] ${ev.def.subCategory}`,
+        `${ev.def.title} (${ev.def.sniReference})`,
+        ev.measuredSummary,
+        `${ev.status}: ${ev.statusReason}`,
+        ev.bonusPoints > 0 ? `+${ev.bonusPoints}` : "-",
+      ]),
+      ACCENT_BLUE,
+      {
+        0: { halign: "center", cellWidth: 8 },
+        1: { halign: "center", cellWidth: 16, fontStyle: "bold" },
+        6: { halign: "center", cellWidth: 10 },
+      },
+      18
+    );
+
+    y = drawMainSectionHeading(
+      bghCtx,
+      y,
+      "4.",
+      "REKOMENDASI NARASI RKS & CATATAN DED BGH OTOMATIS",
+      bghToc
+    );
+    const passedEvaluations = bghRes.evaluations.filter((ev) => ev.status === "MEMENUHI");
+    if (passedEvaluations.length > 0) {
+      y = renderReportTable(
+        doc,
+        y,
+        ["ID", "SUB-KATEGORI", "NARASI SPESIFIKASI TEKNIS (RKS / DED)", "STANDAR ACUAN"],
+        passedEvaluations.map((ev) => [
+          ev.def.id,
+          ev.def.subCategory,
+          ev.generatedRksLine,
+          ev.def.sniReference,
+        ]),
+        HEADER_RULE,
+        { 0: { halign: "center", cellWidth: 16, fontStyle: "bold" } },
+        18
+      );
+    } else {
+      y = drawBodyParagraph(bghCtx, y, bghRks, 18);
+    }
+
+    renderTocPage(doc, bghTocPage, bghToc, [
+      { code: "L-17", desc: "Checklist Lengkap 31 Kriteria BGH MEP & Rekomendasi RKS/DED" },
+    ]);
   }
 
   // =========================================================================
