@@ -23,7 +23,7 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { useModuleForm } from "@/hooks/useModuleForm";
-import { HVAC_COP_STANDARDS } from "@/lib/sni/calculations";
+import { HVAC_COP_STANDARDS, resolveHvacEfficiency } from "@/lib/sni/calculations";
 import { hvacSchema } from "@/lib/sni/schemas";
 import type {
   HvacAcSystemOption,
@@ -51,7 +51,19 @@ interface Module5HvacProps {
   syncedLightingPerRoomW: number;
   importedRooms?: ImportedLightingRoom[];
   onChange: (next: HvacInput) => void;
+  onImmediateSystemSelect?: (acSystemType: HvacAcSystemOption) => void;
 }
+
+const SYSTEM_QUICK_OPTIONS: {
+  id: HvacAcSystemOption;
+  shortLabel: string;
+}[] = [
+  { id: "AUTO", shortLabel: "Otomatis" },
+  { id: "CHILLER_WATER_COOLED", shortLabel: "Water-Cooled Chiller" },
+  { id: "CHILLER_AIR_COOLED", shortLabel: "Air-Cooled Chiller" },
+  { id: "VRV_VRF", shortLabel: "Sistem VRV / VRF" },
+  { id: "SPLIT_INVERTER", shortLabel: "AC Split / Cassette" },
+];
 
 export function Module5Hvac({
   value,
@@ -59,12 +71,26 @@ export function Module5Hvac({
   syncedLightingPerRoomW,
   importedRooms = [],
   onChange,
+  onImmediateSystemSelect,
 }: Module5HvacProps) {
   const {
     register,
     setValue,
     formState: { errors },
   } = useModuleForm(hvacSchema, value, onChange);
+
+  const selectedSystemOption: HvacAcSystemOption = value.acSystemType ?? "AUTO";
+  const liveEff = resolveHvacEfficiency(
+    value,
+    result.totalCoolingTr,
+    result.totalCoolingKwThermal,
+    result.totalCoolingPk
+  );
+
+  const handleSelectSystem = (opt: HvacAcSystemOption) => {
+    setValue("acSystemType", opt, { shouldValidate: true });
+    onImmediateSystemSelect?.(opt);
+  };
 
   return (
     <div className="space-y-4">
@@ -314,8 +340,8 @@ export function Module5Hvac({
                   </FieldRow>
                 ) : (
                   <div className="rounded border border-sky-200 bg-sky-50 px-2.5 py-1.5 text-[11px] font-mono text-sky-900">
-                    Desain SNI: <strong>{formatNum(result.designCop ?? 3.4, 2)} COP</strong> (
-                    {formatNum(result.kwPerTr ?? 1.03, 2)} kW/TR)
+                    Desain SNI: <strong>{formatNum(liveEff.designCop, 2)} COP</strong> (
+                    {formatNum(liveEff.kwPerTr, 2)} kW/TR)
                   </div>
                 )}
               </div>
@@ -359,9 +385,9 @@ export function Module5Hvac({
                 />
                 <MetricBox
                   label="Est. Daya Listrik AC"
-                  value={formatNum(result.estimatedCompressorElecKw)}
+                  value={formatNum(liveEff.estimatedCompressorElecKw)}
                   unit="kW"
-                  subtext={`COP ${formatNum(result.designCop ?? 3.4, 2)} · ${formatNum(result.kwPerTr ?? 1.03, 2)} kW/TR`}
+                  subtext={`COP ${formatNum(liveEff.designCop, 2)} · ${formatNum(liveEff.kwPerTr, 2)} kW/TR`}
                 />
                 <MetricBox
                   label="Fresh Air Fan (FAF)"
@@ -391,55 +417,90 @@ export function Module5Hvac({
                 />
               </div>
 
-              <div className="rounded-md border border-sky-200 bg-sky-50/70 p-3 text-xs text-slate-800 space-y-2">
+              <div className="rounded-md border border-sky-200 bg-sky-50/70 p-3 text-xs text-slate-800 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <p className="font-semibold text-sky-900 mb-0.5">Rekomendasi Sistem Tata Udara:</p>
-                    <p className="font-mono text-[11px] font-semibold">{result.recommendedSystem}</p>
+                    <p className="font-semibold text-sky-900 mb-0.5">
+                      Rekomendasi / Pilihan Sistem Tata Udara:
+                    </p>
+                    <p className="font-mono text-[11px] font-semibold">
+                      {liveEff.recommendedSystem}
+                      {liveEff.acSystemType === "VRV_VRF" && result.totalCoolingPk > 20 && (
+                        <span className="ml-1.5 font-sans font-normal text-sky-800">
+                          (~{Math.ceil(result.totalCoolingPk / 18)} unit outdoor modular @ 18 PK)
+                        </span>
+                      )}
+                    </p>
                   </div>
                   <Badge
-                    variant={(result.copSniStatus ?? "PASS") === "PASS" ? "success" : "warning"}
+                    variant={liveEff.copSniStatus === "PASS" ? "success" : "warning"}
                     className="font-mono text-[10px]"
                   >
-                    SNI 6390:2020 — {(result.copSniStatus ?? "PASS") === "PASS" ? "MEMENUHI" : "DI BAWAH MIN. COP"}
+                    SNI 6390:2020 — {liveEff.copSniStatus === "PASS" ? "MEMENUHI" : "DI BAWAH MIN. COP"}
                   </Badge>
+                </div>
+
+                {/* Pilihan langsung sistem tata udara (Water-Cooled Chiller, Air-Cooled Chiller, VRV/VRF, Split) */}
+                <div className="space-y-1">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                    Pilih Alternatif Sistem Tata Udara:
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {SYSTEM_QUICK_OPTIONS.map((opt) => {
+                      const active = selectedSystemOption === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => handleSelectSystem(opt.id)}
+                          className={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                            active
+                              ? "border-sky-600 bg-sky-600 text-white shadow-xs"
+                              : "border-sky-200 bg-white text-slate-700 hover:border-sky-400 hover:bg-sky-50"
+                          }`}
+                        >
+                          {opt.shortLabel}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1.5 border-t border-sky-200/80">
                   <div className="rounded bg-white px-2.5 py-1.5 border border-sky-100">
                     <div className="text-[10px] text-slate-500 uppercase">COP Desain</div>
                     <div className="font-mono text-sm font-bold text-slate-900">
-                      {formatNum(result.designCop ?? 3.4, 2)}
+                      {formatNum(liveEff.designCop, 2)}
                     </div>
                     <div className="text-[10px] text-slate-500 font-mono">
-                      Min SNI: {formatNum(result.sniMinCop ?? 2.9, 2)}
+                      Min SNI: {formatNum(liveEff.sniMinCop, 2)}
                     </div>
                   </div>
                   <div className="rounded bg-white px-2.5 py-1.5 border border-sky-100">
                     <div className="text-[10px] text-slate-500 uppercase">Rasio kW / TR</div>
                     <div className="font-mono text-sm font-bold text-sky-800">
-                      {formatNum(result.kwPerTr ?? 1.03, 2)}{" "}
+                      {formatNum(liveEff.kwPerTr, 2)}{" "}
                       <span className="text-[10px] font-normal">kW/TR</span>
                     </div>
                     <div className="text-[10px] text-slate-500 font-mono">
-                      Maks SNI: {formatNum(result.sniMaxKwPerTr ?? 1.21, 2)}
+                      Maks SNI: {formatNum(liveEff.sniMaxKwPerTr, 2)}
                     </div>
                   </div>
                   <div className="rounded bg-white px-2.5 py-1.5 border border-sky-100">
                     <div className="text-[10px] text-slate-500 uppercase">EER Efisiensi</div>
                     <div className="font-mono text-sm font-bold text-slate-900">
-                      {formatNum(result.eer ?? 11.6, 1)}
+                      {formatNum(liveEff.eer, 1)}
                     </div>
                     <div className="text-[10px] text-slate-500 font-mono">BTU/jam per Watt</div>
                   </div>
                   <div className="rounded bg-white px-2.5 py-1.5 border border-sky-100">
                     <div className="text-[10px] text-slate-500 uppercase">Daya Kompresor</div>
                     <div className="font-mono text-sm font-bold text-emerald-700">
-                      {formatNum(result.estimatedCompressorElecKw, 2)}{" "}
+                      {formatNum(liveEff.estimatedCompressorElecKw, 2)}{" "}
                       <span className="text-[10px] font-normal">kW</span>
                     </div>
                     <div className="text-[10px] text-slate-500 font-mono">
-                      {formatNum(result.totalCoolingTr, 1)} TR × {formatNum(result.kwPerTr ?? 1.03, 2)}
+                      {formatNum(result.totalCoolingTr, 1)} TR × {formatNum(liveEff.kwPerTr, 2)}
                     </div>
                   </div>
                 </div>

@@ -1174,7 +1174,7 @@ export const HVAC_COP_STANDARDS: Record<
   },
 };
 
-function resolveHvacEfficiency(
+export function resolveHvacEfficiency(
   input: HvacInput,
   totalCoolingTr: number,
   totalCoolingKwThermal: number,

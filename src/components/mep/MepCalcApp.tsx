@@ -1646,6 +1646,16 @@ export function MepCalcApp() {
                 syncedLightingPerRoomW={computed.lightingPerHvacZoneW}
                 importedRooms={committedInputs.global.importedRooms}
                 onChange={(hvac) => setDraftInputs((prev) => ({ ...prev, hvac }))}
+                onImmediateSystemSelect={(acSystemType) => {
+                  setDraftInputs((prev) => ({
+                    ...prev,
+                    hvac: { ...prev.hvac, acSystemType },
+                  }));
+                  setCommittedInputs((prev) => ({
+                    ...prev,
+                    hvac: { ...prev.hvac, acSystemType },
+                  }));
+                }}
               />
             )}
 
