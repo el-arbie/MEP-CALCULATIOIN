@@ -441,18 +441,37 @@ export function ModuleL16Ottv({
                 <span>Kontribusi Komponen Panas per Orientasi Fasad (W/m²)</span>
                 <span className="font-mono text-[11px] text-rose-600">Garis Merah: Batas 35 W/m²</span>
               </div>
-              <div className="h-56 w-full">
+              <div className="h-64 w-full">
                 <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={chartData} margin={{ top: 8, right: 12, left: -12, bottom: 0 }}>
+                  <BarChart data={chartData} margin={{ top: 18, right: 16, left: -12, bottom: 0 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
                     <XAxis dataKey="name" tick={{ fontSize: 11 }} />
-                    <YAxis tick={{ fontSize: 11 }} />
+                    <YAxis
+                      tick={{ fontSize: 11 }}
+                      domain={[
+                        0,
+                        (dataMax: number) =>
+                          Math.max(40, Math.ceil((Math.max(dataMax, OTTV_MAX_LIMIT_WM2) * 1.12) / 5) * 5),
+                      ]}
+                    />
                     <Tooltip
                       formatter={(val: number) => `${formatNum(val, 2)} W/m²`}
                       contentStyle={{ fontSize: "12px" }}
                     />
                     <Legend wrapperStyle={{ fontSize: "11px" }} />
-                    <ReferenceLine y={OTTV_MAX_LIMIT_WM2} stroke="#e11d48" strokeDasharray="4 4" />
+                    <ReferenceLine
+                      y={OTTV_MAX_LIMIT_WM2}
+                      stroke="#e11d48"
+                      strokeWidth={2}
+                      strokeDasharray="5 4"
+                      label={{
+                        value: `Batas SNI ${OTTV_MAX_LIMIT_WM2} W/m²`,
+                        position: "insideTopRight",
+                        fill: "#e11d48",
+                        fontSize: 11,
+                        fontWeight: 600,
+                      }}
+                    />
                     <Bar dataKey="Konduksi Dinding" stackId="a" fill="#0284c7" />
                     <Bar dataKey="Konduksi Kaca" stackId="a" fill="#6366f1" />
                     <Bar dataKey="Radiasi Matahari" stackId="a" fill="#f59e0b" />

@@ -471,23 +471,32 @@ export function ModuleRttv({
           </CardDescription>
         </CardHeader>
         <CardContent className="px-4 pb-4">
-          <div className="h-56 w-full">
+          <div className="h-64 w-full">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={chartData} margin={{ top: 10, right: 16, left: -10, bottom: 0 }}>
+              <BarChart data={chartData} margin={{ top: 18, right: 16, left: -10, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
                 <XAxis dataKey="zona" tick={{ fontSize: 10 }} />
-                <YAxis tick={{ fontSize: 10 }} />
+                <YAxis
+                  tick={{ fontSize: 10 }}
+                  domain={[
+                    0,
+                    (dataMax: number) =>
+                      Math.max(40, Math.ceil((Math.max(dataMax, RTTV_MAX_LIMIT_WM2) * 1.12) / 5) * 5),
+                  ]}
+                />
                 <Tooltip contentStyle={{ fontSize: "11px" }} />
                 <Legend wrapperStyle={{ fontSize: "11px" }} />
                 <ReferenceLine
                   y={RTTV_MAX_LIMIT_WM2}
                   stroke="#dc2626"
-                  strokeDasharray="4 4"
+                  strokeWidth={2}
+                  strokeDasharray="5 4"
                   label={{
                     value: `Batas Maks ${RTTV_MAX_LIMIT_WM2} W/m²`,
                     position: "insideTopRight",
                     fill: "#dc2626",
                     fontSize: 10,
+                    fontWeight: 600,
                   }}
                 />
                 <Bar dataKey="Konduksi Atap (Qr)" stackId="a" fill="#0284c7" />
